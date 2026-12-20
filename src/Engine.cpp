@@ -123,7 +123,12 @@ void Engine::createSceneResources() {
 
 void Engine::updateSceneUBO() {
     if (!sceneUBOMapped_) return;
-    float aspect = static_cast<float>(cfg_.width) / static_cast<float>(cfg_.height);
+    // The projection aspect must match the *actual* render target — the
+    // swapchain extent when windowed (it changes on resize), the configured
+    // size when headless — otherwise the image is stretched after a resize.
+    const uint32_t rw = ctx_.headless ? cfg_.width : swapchainExtent_.width;
+    const uint32_t rh = ctx_.headless ? cfg_.height : swapchainExtent_.height;
+    const float aspect = (rw > 0 && rh > 0) ? static_cast<float>(rw) / static_cast<float>(rh) : 1.0f;
     SceneUBO d{};
     d.view = camera_.viewMatrix();
     d.proj = camera_.projectionMatrix(aspect);

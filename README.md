@@ -7,11 +7,11 @@ windowed (GLFW) and a headless offscreen path.
 
 ![Rendered demo scene](render.png)
 
-*Cobalt and Ember in the Vulkan gallery, with the original framed reference, Matchpoint and Orbit.*
+*Cobalt and Ember in the Vulkan gallery, with the original framed reference, Matchpoint, Orbit, Pip and Relay.*
 
 ## Character models
 
-The four static figures in `assets/models/` use linearized vertex paint, baked ambient
+The six static figures in `assets/models/` use linearized vertex paint, baked ambient
 occlusion and a soft cel shader. Cobalt has 172,168 triangles and Ember has 188,592.
 
 The two bare-chested athletes share a platform. Cobalt leans forward and
@@ -24,6 +24,11 @@ The side plinths hold Matchpoint, a tennis-ball bird with individual felt
 fibres (190,552 triangles), and Orbit, an astronaut bust (238,078 triangles).
 Launch the demo with `--bird` or `--astronaut` to orbit either model.
 These views also work with `--headless --out portrait.png`.
+
+The front pair are Pip, a tabby kitten with tapered fur and whiskers
+(243,350 triangles), and Relay, a cyborg bust with layered face plates
+(241,412 triangles). Use `--kitten` or `--cyborg` for their portrait cameras.
+Older four-figure layouts load with the two new figures in their default slots.
 
 The demo reads binary little-endian PLY files with exactly these vertex properties
 in order: six floats (x, y, z, nx, ny, nz), then three sRGB bytes (red, green,
@@ -51,7 +56,7 @@ and scale of each figure are set in `app/DemoScene.cpp`.
   [`stb_image`](https://github.com/nothings/stb); images are read from disk at
   startup, so a texture can be swapped without recompiling.
 - **Procedural geometry** — cube, sphere, plane, quad and box builders.
-- **Orbit camera** with mouse look and zoom (windowed).
+- **Scene editor and play mode** with flight, picking, undo, local scene files and fixed-step collisions.
 - **Window-resize handling** — the swapchain, depth target and framebuffers are
   recreated on resize; the projection aspect tracks the live render target.
 - **Anti-aliasing** uses 4× MSAA when both the color and depth formats support it,
@@ -72,7 +77,7 @@ vkengine/
 ├── CMakeLists.txt          # engine library + demo app, presets-driven
 ├── CMakePresets.json       # GCC/Clang (Ninja) + MSVC (VS2022), Debug/Release
 ├── shaders/                # mesh.vert / mesh.frag  ->  SPIR-V at build time
-├── assets/models/          # four static gallery meshes
+├── assets/models/          # six static gallery meshes
 ├── assets/textures/        # andrey.png (the framed photograph)
 ├── src/                    # ---- engine library (target: vkengine) ----
 │   ├── VulkanContext.{h,cpp}  # instance, device, queues, memory, buffers
@@ -182,11 +187,42 @@ The executable is `vkengine_demo`; the engine is the static library `vkengine`.
 
 ### Controls (windowed)
 
+Start in Edit mode. Press `N` to place a sphere in front of the camera,
+then `Tab` to play. Look down at the sphere and press `E` to push it.
+Returning to Edit restores the original camera and pre-play object positions.
+
 | Input | Action |
 |---|---|
-| Left-drag mouse | orbit the camera |
-| Scroll wheel | zoom |
-| `Esc` | quit |
+| F1 / H | Toggle help / hide or show all overlays |
+| Tab | Switch between the editor and first-person play |
+| WASD / Shift | Move relative to the camera / move faster |
+| Space / E in Play | Jump / push a box or sphere within 3.5 units |
+| Hold right mouse / Q or E in Edit | Look around / fly down or up |
+| Left drag / middle drag | Orbit / pan |
+| Wheel | Zoom, or adjust flight speed while holding right mouse |
+| Click / 1–6 | Select by bounds / select Cobalt, Ember, Orbit, Matchpoint, Pip or Relay |
+| F / Home | Frame selection / restore startup camera |
+| Shift + left drag / arrow keys | Move on the horizontal plane / nudge along world X and Z |
+| Page Up / Page Down / G | Raise / lower / place on the floor |
+| R / Shift + R | Rotate 15 degrees around Y in either direction |
+| Minus / equals | Shrink / enlarge uniformly |
+| B / N / Delete | Add a box / add a sphere / hide the selected object |
+| Ctrl + Z / Ctrl + Y | Undo / redo, up to 64 edits |
+| Backspace | Restore the original layout, undoable |
+| F5 / F9 | Save / load `gallery.vks` in the current working directory |
+| Esc | Close help, release mouse, leave Play, or quit from Edit |
+
+The editor has six box and six sphere slots. Save files store the visibility,
+position, yaw and scale of each slot and figure. Loading is explicit. The stage,
+picture and baked contact shading stay fixed. Play uses 120 Hz axis-aligned box
+collisions, including approximations for spheres and characters. Place objects
+clear of other geometry and keep the player spawn at (0, 0, 3.8) clear.
+Losing window focus exits Play and releases mouse capture.
+
+Run `ctest --test-dir build/linux-gcc-release --output-on-failure` for the CPU
+checks. The demo flag `--editor-check --out editor.png` exercises editing and
+play offscreen and writes a frame with help visible. Ordinary headless renders
+remain free of overlays.
 
 ## Replacing the photograph
 

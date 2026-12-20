@@ -31,6 +31,13 @@ layout(location = 3) out vec3 fragTint;
 
 void main() {
     fragTint = inTint;
+    if (object.material.w > 0.5) {
+        gl_Position = vec4(inPos, 1.0);
+        fragPos = inPos;
+        fragNormal = inNormal;
+        fragTexCoord = inTexCoord;
+        return;
+    }
     vec4 worldPos = object.model * vec4(inPos, 1.0);
     fragPos = worldPos.xyz;
     // Uniform scale + rotation only in this demo, so mat3(model) preserves

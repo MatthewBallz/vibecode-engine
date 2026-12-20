@@ -1,5 +1,6 @@
 #include "Engine.h"
 #include "DemoScene.h"
+#include "Editor.h"
 #include <GLFW/glfw3.h>
 #include <cstdint>
 #include <cstdlib>
@@ -69,8 +70,8 @@ int main(int argc, char** argv) {
     std::string shaderDir;
     uint32_t width = 2560, height = 1440, frames = 1;
     double animDeg = 0.0; // headless: orbit the camera this many degrees per frame
-    bool headless = false;
-    enum class View { Gallery, Pair, Bird, Astronaut };
+    bool headless = false, editorCheck = false;
+    enum class View { Gallery, Pair, Bird, Astronaut, Kitten, Cyborg };
     View view = View::Gallery;
     bool fullscreen = false;
     bool smokeTest = false; // windowed: render, resize, render, exit (self-check)
@@ -79,6 +80,7 @@ int main(int argc, char** argv) {
         const std::string a = argv[i];
         auto next = [&]() -> const char* { return (i + 1 < argc) ? argv[++i] : nullptr; };
         if (a == "--headless")          headless = true;
+        else if (a == "--editor-check") editorCheck = headless = true;
         else if (a == "--out")        { if (auto v = next()) outPath = v; }
         else if (a == "--width")      { if (auto v = next()) width = static_cast<uint32_t>(std::strtoul(v, nullptr, 10)); }
         else if (a == "--height")     { if (auto v = next()) height = static_cast<uint32_t>(std::strtoul(v, nullptr, 10)); }
@@ -89,6 +91,8 @@ int main(int argc, char** argv) {
         else if (a == "--close-up")   view = View::Pair;
         else if (a == "--bird")       view = View::Bird;
         else if (a == "--astronaut")  view = View::Astronaut;
+        else if (a == "--kitten")     view = View::Kitten;
+        else if (a == "--cyborg")     view = View::Cyborg;
         else if (a == "--fullscreen") fullscreen = true;
         else if (a == "--smoke-test") smokeTest = true;
     }
@@ -101,19 +105,28 @@ int main(int argc, char** argv) {
     cfg.width = width;
     cfg.height = height;
 
+    vkeng::GalleryActors actors{};
     auto setupScene = [&] {
-        vkeng::buildDemoScene(engine, resolvePhotoPath(photoArg));
+        actors = vkeng::buildDemoScene(engine, resolvePhotoPath(photoArg));
         if (view == View::Pair)
             engine.camera() = vkeng::Camera({-.04f, 1.735f, .2f}, 5.2f, 90.f, -6.5f, 14.f);
         else if (view == View::Bird)
-            engine.camera() = vkeng::Camera({-1.83f, .88f, -.41f}, 2.45f, 99.f, 6.f, 26.f);
+            engine.camera() = vkeng::Camera({-2.38f, .88f, -.41f}, 2.45f, 99.f, 6.f, 26.f);
         else if (view == View::Astronaut)
-            engine.camera() = vkeng::Camera({1.83f, .95f, -.41f}, 2.8f, 97.f, 5.f, 25.f);
+            engine.camera() = vkeng::Camera({2.38f, .95f, -.41f}, 2.8f, 97.f, 5.f, 25.f);
+        else if (view == View::Kitten)
+            engine.camera() = vkeng::Camera({-1.14f, .535f, .66f}, 1.24f, 82.f, 9.f, 39.f);
+        else if (view == View::Cyborg)
+            engine.camera() = vkeng::Camera({1.14f, .523f, .66f}, 1.38f, 95.f, 5.f, 34.f);
     };
 
     if (headless) {
         if (!engine.initHeadless(cfg)) return 1;
         setupScene();
+        if (editorCheck) {
+            vkeng::Editor editor(engine, actors);
+            editor.selfCheck();
+        }
         for (uint32_t f = 0; f < frames; f++) {
             if (f > 0 && animDeg != 0.0)
                 engine.camera().orbit(static_cast<float>(animDeg), 0.0f);
@@ -139,48 +152,26 @@ int main(int argc, char** argv) {
     GLFWwindow* window = glfwCreateWindow(static_cast<int>(width), static_cast<int>(height),
                                           "vkengine", monitor, nullptr);
     if (!window) { std::cerr << "[demo] window creation failed\n"; glfwTerminate(); return 1; }
-    glfwSetWindowUserPointer(window, &engine);
-    glfwSetFramebufferSizeCallback(window, [](GLFWwindow* w, int, int) {
-        if (auto* e = static_cast<vkeng::Engine*>(glfwGetWindowUserPointer(w)))
-            e->onFramebufferResize();
-    });
-
     if (!engine.initWindowed(window, cfg)) {
         glfwDestroyWindow(window); glfwTerminate(); return 1;
     }
     setupScene();
 
-    glfwSetKeyCallback(window, [](GLFWwindow* w, int key, int, int action, int) {
-        if (key == GLFW_KEY_ESCAPE && action == GLFW_PRESS) glfwSetWindowShouldClose(w, GLFW_TRUE);
-    });
-    glfwSetCursorPosCallback(window, [](GLFWwindow* w, double x, double y) {
-        static double lx = 0, ly = 0;
-        static bool first = true;
-        auto* e = static_cast<vkeng::Engine*>(glfwGetWindowUserPointer(w));
-        if (!e) return;
-        if (first) { lx = x; ly = y; first = false; }
-        if (glfwGetMouseButton(w, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS)
-            e->camera().orbit(static_cast<float>(x - lx) * 0.25f,
-                              static_cast<float>(y - ly) * 0.25f);
-        lx = x; ly = y;
-    });
-    glfwSetScrollCallback(window, [](GLFWwindow* w, double, double y) {
-        if (auto* e = static_cast<vkeng::Engine*>(glfwGetWindowUserPointer(w)))
-            e->camera().zoom(static_cast<float>(y) * 0.1f);
-    });
+    vkeng::Editor editor(engine, actors);
+    editor.attach(window);
 
     if (smokeTest) {
         // Automated windowed verification: render a few frames, resize the
         // window (exercising swapchain/depth recreation), render again, exit 0.
         int w0 = 0, h0 = 0;
         glfwGetWindowSize(window, &w0, &h0);
-        for (int i = 0; i < 8; i++) { glfwPollEvents(); engine.renderWindowedFrame(); }
+        for (int i = 0; i < 8; i++) { glfwPollEvents(); editor.update(.016f); engine.renderWindowedFrame(); }
 
         glfwSetWindowSize(window, static_cast<int>(width * 1.5f), static_cast<int>(height * 1.5f));
         for (int i = 0; i < 4; i++) glfwPollEvents(); // let the resize + callback land
         int w1 = 0, h1 = 0;
         glfwGetWindowSize(window, &w1, &h1);
-        for (int i = 0; i < 8; i++) { glfwPollEvents(); engine.renderWindowedFrame(); }
+        for (int i = 0; i < 8; i++) { glfwPollEvents(); editor.update(.016f); engine.renderWindowedFrame(); }
 
         std::cout << "[demo] windowed smoke test OK (window " << w0 << "x" << h0
                   << " -> " << w1 << "x" << h1 << ")\n";
@@ -190,8 +181,12 @@ int main(int argc, char** argv) {
         return 0;
     }
 
+    double last = glfwGetTime();
     while (!glfwWindowShouldClose(window)) {
         glfwPollEvents();
+        double now = glfwGetTime();
+        editor.update(static_cast<float>(now - last));
+        last = now;
         engine.renderWindowedFrame();
     }
 

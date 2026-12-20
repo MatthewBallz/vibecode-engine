@@ -66,6 +66,8 @@ public:
     // owns it). Returns nullptr if geometry is empty or allocation failed.
     Mesh* addMesh(const std::vector<Vertex>& verts, const std::vector<uint32_t>& indices,
                   Texture* texture);
+    // Quads in clip space, submitted after the scene.
+    void setOverlay(const std::vector<Vertex>& vertices);
     void setLight(glm::vec3 dirTowardLight, glm::vec3 color, glm::vec3 ambient);
 
     Camera& camera() { return camera_; }
@@ -171,6 +173,7 @@ private:
     std::vector<uint8_t> headlessPixels_;
 
     // resources
+    Mesh* overlay_ = nullptr;
     Texture* defaultTex_ = nullptr;
     std::vector<std::unique_ptr<Texture>> textures_;
     std::vector<std::unique_ptr<Mesh>> meshes_;

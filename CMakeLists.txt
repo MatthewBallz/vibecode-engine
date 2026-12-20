@@ -115,6 +115,7 @@ vkengine_set_warnings(vkengine)
 # ---- Demo application ------------------------------------------------------
 add_executable(vkengine_demo
     app/main.cpp
+    app/Editor.cpp
     app/DemoScene.cpp
     app/Character.cpp)
 
@@ -124,3 +125,11 @@ target_compile_definitions(vkengine_demo PRIVATE
 add_dependencies(vkengine_demo vkengine_shaders)
 
 vkengine_set_warnings(vkengine_demo)
+
+include(CTest)
+if(BUILD_TESTING)
+    add_executable(world_tests tests/WorldTests.cpp)
+    target_link_libraries(world_tests PRIVATE vkengine)
+    vkengine_set_warnings(world_tests)
+    add_test(NAME world COMMAND world_tests)
+endif()

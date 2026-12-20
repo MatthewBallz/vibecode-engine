@@ -41,6 +41,10 @@ vec3 linearToSrgb(vec3 c) {
 }
 
 void main() {
+    if (object.material.w > 0.5) {
+        outColor = vec4(fragTint, 1.0);
+        return;
+    }
     vec3 N = normalize(fragNormal);
     vec3 L = normalize(scene.lightDir.xyz);
     vec3 V = normalize(scene.viewPos.xyz - fragPos);

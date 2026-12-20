@@ -29,6 +29,19 @@ public:
         if (distance_ > 500.0f) distance_ = 500.0f;
     }
 
+    glm::vec3 forward() const { return glm::normalize(target_ - eyePosition()); }
+    glm::vec3 right() const { return glm::normalize(glm::cross(forward(), glm::vec3(0,1,0))); }
+    void move(glm::vec3 delta) { target_ += delta; }
+    void look(float dx, float dy) {
+        auto eye = eyePosition();
+        orbit(dx, dy);
+        move(eye - eyePosition());
+    }
+    glm::vec3 ray(float x, float y, float aspect) const {
+        auto p = glm::inverse(projectionMatrix(aspect) * viewMatrix()) * glm::vec4(x, y, .5f, 1);
+        return glm::normalize(glm::vec3(p) / p.w - eyePosition());
+    }
+
     void setTarget(glm::vec3 t) { target_ = t; }
     void setPosition(float yaw, float pitch, float dist) {
         yaw_ = yaw; pitch_ = pitch; distance_ = dist;

@@ -1,6 +1,7 @@
 #pragma once
 #include <vulkan/vulkan.hpp>
 #include <glm/glm.hpp>
+#include "World.h"
 #include <vector>
 #include <cstdint>
 #include "VulkanContext.h"
@@ -23,6 +24,7 @@ struct ObjectUBO {
 static_assert(sizeof(ObjectUBO) == 96, "ObjectUBO must be 96 bytes");
 
 struct MeshInitInfo {
+    bool overlay = false;
     VulkanContext* ctx = nullptr;
     vk::DescriptorPool descriptorPool{};
     vk::DescriptorSetLayout objectSetLayout{}; // set 1: UBO + combined image sampler
@@ -38,12 +40,15 @@ public:
               const std::vector<uint32_t>& indices);
     void destroy();
 
-    void setModel(glm::mat4 m) { model_ = m; uploadUniforms(); }
-    void setColor(glm::vec4 c) { color_ = c; uploadUniforms(); }
+    void setModel(glm::mat4 m) { model_ = m; dirty_ = true; }
+    void setColor(glm::vec4 c) { color_ = c; dirty_ = true; }
     void setMaterial(float shininess, float specular) {
-        shininess_ = shininess; specular_ = specular; uploadUniforms();
+        shininess_ = shininess; specular_ = specular; dirty_ = true;
     }
-    void setIllustrated() { illustrated_ = true; uploadUniforms(); }
+    void setIllustrated() { illustrated_ = true; dirty_ = true; }
+    Bounds bounds() const { return bounds_; }
+    void setVisible(bool visible) { visible_ = visible; }
+    bool visible() const { return visible_; }
     void setTexture(vk::ImageView view, vk::Sampler sampler);
 
     uint32_t indexCount() const { return indexCount_; }
@@ -67,7 +72,13 @@ public:
                           glm::vec3 center, glm::vec3 size);
 
 private:
+    friend class Engine;
     void uploadUniforms();
+    Bounds bounds_{};
+    bool visible_ = true, dirty_ = true;
+    bool overlay_ = false;
+    void* mappedVertices_ = nullptr;
+    std::vector<Vertex> pendingVertices_;
 
     VulkanContext* ctx_ = nullptr;
     vk::Buffer vertexBuffer_{};

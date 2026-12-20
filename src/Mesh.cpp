@@ -20,12 +20,24 @@ bool Mesh::init(const MeshInitInfo& info, const std::vector<Vertex>& vertices,
         return false;
     }
 
-    // Vertex buffer (device-local, staged upload).
-    vertexBuffer_ = ctx_->createBuffer(
-        vertices.size() * sizeof(Vertex),
-        vk::BufferUsageFlagBits::eTransferDst | vk::BufferUsageFlagBits::eVertexBuffer,
-        vk::MemoryPropertyFlagBits::eDeviceLocal,
-        vertices.data(), vertices.size() * sizeof(Vertex));
+    bounds_ = {vertices.front().pos, vertices.front().pos};
+    for (const auto& v : vertices) {
+        bounds_.lo = glm::min(bounds_.lo, v.pos);
+        bounds_.hi = glm::max(bounds_.hi, v.pos);
+    }
+    overlay_ = info.overlay;
+    if (overlay_) {
+        auto bytes = vertices.size() * sizeof(Vertex);
+        vertexBuffer_ = ctx_->createBuffer(bytes, vk::BufferUsageFlagBits::eVertexBuffer,
+            vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent);
+        mappedVertices_ = ctx_->device.mapMemory(ctx_->getBufferMemory(vertexBuffer_), 0, bytes);
+    } else {
+        vertexBuffer_ = ctx_->createBuffer(
+            vertices.size() * sizeof(Vertex),
+            vk::BufferUsageFlagBits::eTransferDst | vk::BufferUsageFlagBits::eVertexBuffer,
+            vk::MemoryPropertyFlagBits::eDeviceLocal,
+            vertices.data(), vertices.size() * sizeof(Vertex));
+    }
 
     // Index buffer.
     indexCount_ = static_cast<uint32_t>(indices.size());
@@ -70,11 +82,16 @@ bool Mesh::init(const MeshInitInfo& info, const std::vector<Vertex>& vertices,
 }
 
 void Mesh::uploadUniforms() {
-    if (!objectUBOMapped_) return;
+    if (mappedVertices_ && !pendingVertices_.empty()) {
+        std::memcpy(mappedVertices_, pendingVertices_.data(), pendingVertices_.size() * sizeof(Vertex));
+        pendingVertices_.clear();
+    }
+    if (!dirty_ || !objectUBOMapped_) return;
+    dirty_ = false;
     ObjectUBO data{};
     data.model = model_;
     data.color = color_;
-    data.material = glm::vec4(shininess_, specular_, illustrated_ ? 1.0f : 0.0f, 0.0f);
+    data.material = glm::vec4(shininess_, specular_, illustrated_ ? 1.0f : 0.0f, overlay_ ? 1.f : 0.f);
     std::memcpy(objectUBOMapped_, &data, sizeof(data));
 }
 
@@ -103,6 +120,7 @@ void Mesh::destroy() {
     }
     if (vertexBuffer_) {
         vk::DeviceMemory m = ctx_->getBufferMemory(vertexBuffer_);
+        if (mappedVertices_) ctx_->device.unmapMemory(m);
         ctx_->destroyBuffer(vertexBuffer_);
         ctx_->device.freeMemory(m);
     }

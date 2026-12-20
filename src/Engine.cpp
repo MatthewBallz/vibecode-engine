@@ -568,13 +568,18 @@ void Engine::recordSceneDraws(vk::CommandBuffer cmd, vk::Extent2D extent) {
     cmd.setViewport(0, vp);
     cmd.setScissor(0, sc);
 
-    for (auto& m : meshes_) {
+    // Single frame in flight. Only touch mapped buffers after waiting for its fence.
+    auto draw = [&](Mesh* m) {
+        if (!m->visible()) return;
+        m->uploadUniforms();
         cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, pipelineLayout_, 1,
                                std::array<vk::DescriptorSet, 1>{m->descriptorSet()}, {});
         cmd.bindVertexBuffers(0, std::array<vk::Buffer, 1>{m->vertexBuffer()}, {0});
         cmd.bindIndexBuffer(m->indexBuffer(), 0, vk::IndexType::eUint32);
         cmd.drawIndexed(m->indexCount(), 1, 0, 0, 0);
-    }
+    };
+    for (auto& m : meshes_) if (m.get() != overlay_) draw(m.get());
+    if (overlay_) draw(overlay_);
 }
 
 void Engine::recordCommandBuffer(vk::CommandBuffer cmd, vk::Framebuffer fb, vk::Extent2D extent) {
@@ -704,6 +709,7 @@ void Engine::shutdown() {
     // Meshes first (they own buffers and reference descriptor sets).
     for (auto& m : meshes_) m->destroy();
     meshes_.clear();
+    overlay_ = nullptr;
 
     // Free every descriptor set (scene + per-mesh) via the pool.
     if (descriptorPool_) { ctx_.device.destroyDescriptorPool(descriptorPool_); descriptorPool_ = VK_NULL_HANDLE; }
@@ -753,6 +759,34 @@ void Engine::shutdown() {
 // ---------------------------------------------------------------------------
 // Scene
 // ---------------------------------------------------------------------------
+
+void Engine::setOverlay(const std::vector<Vertex>& vertices) {
+    constexpr uint32_t capacity = 32768;
+    if (vertices.size() > capacity || vertices.size() % 4)
+        throw std::invalid_argument("Invalid overlay size");
+    if (!overlay_ && !vertices.empty()) {
+        std::vector<uint32_t> indices;
+        for (uint32_t i = 0; i < capacity; i += 4)
+            indices.insert(indices.end(), {i,i+1,i+2,i,i+2,i+3});
+        auto mesh = std::make_unique<Mesh>();
+        MeshInitInfo info{};
+        info.overlay = true;
+        info.ctx = &ctx_;
+        info.descriptorPool = descriptorPool_;
+        info.objectSetLayout = objectSetLayout_;
+        info.textureView = defaultTex_->view();
+        info.sampler = defaultTex_->sampler();
+        if (!mesh->init(info, std::vector<Vertex>(capacity), indices))
+            throw std::runtime_error("Overlay creation failed");
+        overlay_ = mesh.get();
+        meshes_.push_back(std::move(mesh));
+    }
+    if (overlay_) {
+        overlay_->setVisible(!vertices.empty());
+        overlay_->pendingVertices_ = vertices;
+        overlay_->indexCount_ = uint32_t(vertices.size()/4)*6;
+    }
+}
 
 Mesh* Engine::addMesh(const std::vector<Vertex>& verts, const std::vector<uint32_t>& indices,
                       Texture* texture) {

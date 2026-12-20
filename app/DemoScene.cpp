@@ -51,12 +51,12 @@ struct Stage {
             vertices.push_back({p, normal, {}, color});
         indices.insert(indices.end(), {i, i + 1, i + 2, i, i + 2, i + 3});
     }
-    void contactShadow(V center, float rx, float rz) {
+    void contactShadow(V center, float rx, float rz, float size = .98f) {
         constexpr uint32_t steps = 32;
         for (uint32_t j = 0; j <= steps; ++j) {
             for (uint32_t i = 0; i <= steps; ++i) {
-                float x = .98f * (float(i) / steps - .5f);
-                float z = .98f * (float(j) / steps - .5f);
+                float x = size * (float(i) / steps - .5f);
+                float z = size * (float(j) / steps - .5f);
                 float shade = 1.f - .96f * std::exp(-x*x/(rx*rx) - z*z/(rz*rz));
                 auto k = static_cast<uint32_t>(vertices.size());
                 vertices.push_back({center + V(x,0,z), V(0,1,0), {}, V(.021f,.033f,.06f) * shade});
@@ -169,7 +169,7 @@ struct Stage {
 } // namespace
 
 namespace vkeng {
-void buildDemoScene(Engine &engine, const std::string &photoPath) {
+GalleryActors buildDemoScene(Engine &engine, const std::string &photoPath) {
     Stage stage;
     const V blue(.023f, .69f, 1.5f), orange(1.48f, .32f, .025f);
     stage.stand(blue, orange);
@@ -185,12 +185,18 @@ void buildDemoScene(Engine &engine, const std::string &photoPath) {
     // Plinths for the astronaut and the tennis bird.
     for (float side : {-1.f, 1.f}) {
         V c = side < 0 ? blue : orange;
-        stage.box({side * 1.83f, .21f, -.41f}, {.98f, .42f, .98f}, {.021f, .033f, .06f});
-        stage.contactShadow({side * 1.83f, .421f, -.41f}, side < 0 ? .25f : .38f,
+        stage.box({side * 2.38f, .21f, -.41f}, {.98f, .42f, .98f}, {.021f, .033f, .06f});
+        stage.contactShadow({side * 2.38f, .421f, -.41f}, side < 0 ? .25f : .38f,
                             side < 0 ? .25f : .29f);
-        stage.box({side * 1.83f, .375f, -.41f}, {.986f, .013f, .986f}, c);
+        stage.box({side * 2.38f, .375f, -.41f}, {.986f, .013f, .986f}, c);
         for (int i = 0; i < 3; i++)
-            stage.box({side * 1.83f - .08f + .08f * i, .19f, .084f}, {.042f, .084f, .008f}, c);
+            stage.box({side * 2.38f - .08f + .08f * i, .19f, .084f}, {.042f, .084f, .008f}, c);
+    }
+    for (float side : {-1.f, 1.f}) {
+        V origin(side * 1.14f, 0, .66f);
+        stage.box(origin + V(0,.083f,0), {.68f,.166f,.68f}, {.021f,.033f,.06f});
+        stage.box(origin + V(0,.126f,0), {.685f,.012f,.685f}, side < 0 ? blue : orange);
+        stage.contactShadow(origin + V(0,.167f,0), .25f, .18f, .68f);
     }
     auto *exhibit = engine.addMesh(stage.vertices, stage.indices, engine.defaultTexture());
     if (!exhibit)
@@ -199,8 +205,9 @@ void buildDemoScene(Engine &engine, const std::string &photoPath) {
     auto dir = std::filesystem::path(VKENGINE_ASSET_DIR) / "models";
     if (!std::filesystem::exists(dir))
         dir = "assets/models";
-    addCharacter(engine, dir / "cobalt.ply", cobalt.center + V(0,.121f,0), cobalt.scale, cobalt.yaw);
-    addCharacter(engine, dir / "ember.ply", ember.center + V(0,.121f,0), ember.scale, ember.yaw);
+    GalleryActors actors{};
+    actors[0] = addCharacter(engine, dir / "cobalt.ply", cobalt.center + V(0,.121f,0), cobalt.scale, cobalt.yaw);
+    actors[1] = addCharacter(engine, dir / "ember.ply", ember.center + V(0,.121f,0), ember.scale, ember.yaw);
     // Ground: checker-textured plane.
     Texture *checker = engine.makeCheckerTexture(16);
     std::vector<Vertex> gv;
@@ -208,7 +215,7 @@ void buildDemoScene(Engine &engine, const std::string &photoPath) {
     Mesh::makePlane(gv, gi, 14.0f, 140);
     for (auto &vertex : gv) {
         float x = std::abs(vertex.pos.x), z = vertex.pos.z;
-        float center = x - .56f, side = x - 1.83f;
+        float center = x - .56f, side = x - 2.38f;
         float ao = 1.f - .94f * std::exp(-2.2f * (center * center + z * z)) -
                    .85f * std::exp(-2.f * (side * side + (z + .41f) * (z + .41f)));
         vertex.tint = V(ao * (.23f + .77f * std::exp(-.11f * z * z)));
@@ -217,8 +224,12 @@ void buildDemoScene(Engine &engine, const std::string &photoPath) {
     ground->setColor(glm::vec4(.068f, .085f, .128f, 1.f));
     ground->setMaterial(8.0f, 0.004f);
 
-    addCharacter(engine, dir / "orbit.ply", {1.83f, .42f, -.41f}, .313f, -10.f);
-    addCharacter(engine, dir / "matchpoint.ply", {-1.83f, .42f, -.41f}, .308f, 28.f);
+    actors[2] = addCharacter(engine, dir / "orbit.ply", {2.38f, .42f, -.41f}, .313f, -10.f);
+    actors[3] = addCharacter(engine, dir / "matchpoint.ply", {-2.38f, .42f, -.41f}, .308f, 28.f);
+    addCharacter(engine, dir / "AK74M_sm_01.ply", {-2.42f, 2.14f, -1.32f}, 1.25f, 0.f);
+
+    actors[4] = addCharacter(engine, dir / "pip.ply", {-1.14f, .167f, .66f}, .222f, 9.f);
+    actors[5] = addCharacter(engine, dir / "relay.ply", {1.14f, .167f, .66f}, .219f, -10.f);
 
     // Preserve the full reference print at its original aspect ratio.
     TextureParams pp;
@@ -257,6 +268,7 @@ void buildDemoScene(Engine &engine, const std::string &photoPath) {
     }
 
     engine.setLight(V(-.35f, .83f, .63f), V(.93f, .915f, .91f), V(.35f, .38f, .49f));
-    engine.camera() = Camera({0, 1.22f, 0}, 3.99f, 90.f, 3.5f, 44.f);
+    engine.camera() = Camera({0, 1.18f, 0}, 4.24f, 90.f, 3.5f, 44.f);
+    return actors;
 }
 } // namespace vkeng

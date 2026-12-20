@@ -84,7 +84,7 @@ class PaintedPly {
     }
 };
 } // namespace
-void addCharacter(Engine &engine, const std::filesystem::path &path, glm::vec3 origin, float scale,
+Mesh* addCharacter(Engine &engine, const std::filesystem::path &path, glm::vec3 origin, float scale,
                   float yawDegrees) {
     PaintedPly model(path);
     auto *mesh = engine.addMesh(model.vertices, model.indices, engine.defaultTexture());
@@ -95,5 +95,6 @@ void addCharacter(Engine &engine, const std::filesystem::path &path, glm::vec3 o
     mesh->setModel(glm::scale(transform, glm::vec3(scale)));
     mesh->setMaterial(36.f, .046f);
     mesh->setIllustrated();
+    return mesh;
 }
 } // namespace vkeng

@@ -27,8 +27,8 @@ struct SceneUBO {
 static_assert(sizeof(SceneUBO) == 192, "SceneUBO must be 192 bytes");
 
 struct EngineConfig {
-    uint32_t width = 1280;
-    uint32_t height = 720;
+    uint32_t width = 2560;
+    uint32_t height = 1440;
     bool headless = false;
 };
 
@@ -91,8 +91,8 @@ private:
     void createDescriptorPool();
     void createSceneResources();
     void createDefaultTexture();
-    void createDepthResources(uint32_t w, uint32_t h);
-    void destroyDepthResources();
+    void createRenderTargets(uint32_t w, uint32_t h);
+    void destroyRenderTargets();
     void createSwapchain();
     void cleanupSwapchain();
     void recreateSwapchain();
@@ -136,7 +136,11 @@ private:
     vk::Image depthImage_{};
     vk::DeviceMemory depthMemory_{};
     vk::ImageView depthView_{};
-    uint32_t depthW_ = 0, depthH_ = 0;
+    vk::SampleCountFlagBits samples_ = vk::SampleCountFlagBits::e1;
+    vk::Image msColor_{};
+    vk::ImageView msView_{};
+    vk::DeviceMemory msMemory_{};
+    vk::Framebuffer makeFramebuffer(vk::ImageView target, vk::Extent2D extent);
 
     // windowed / swapchain
     vk::SurfaceKHR surface_{};
@@ -149,9 +153,9 @@ private:
     std::vector<vk::Framebuffer> swapchainFbs_;
     std::vector<vk::Fence> inFlightFences_;
     vk::Semaphore imageAvailableSemaphore_{};
-    vk::Semaphore presentSemaphore_{};
+    std::vector<vk::Semaphore> presentSemaphores_;
     uint32_t currentFrame_ = 0;
-    uint32_t maxFramesInFlight_ = 2;
+    static constexpr uint32_t maxFramesInFlight_ = 1;
     bool framebufferResized_ = false;
     // One command pool + one command buffer per frame in flight, so resetting
     // a pool never touches a command buffer another in-flight frame is using.

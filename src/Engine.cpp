@@ -204,19 +204,32 @@ vk::Format Engine::findSupportedFormat(vk::PhysicalDevice physical,
     return candidates[0];
 }
 
-void Engine::createDepthResources(uint32_t w, uint32_t h) {
+void Engine::createRenderTargets(uint32_t w, uint32_t h) {
     depthFormat_ = findSupportedFormat(
         ctx_.physical,
         {vk::Format::eD32Sfloat, vk::Format::eD24UnormS8Uint, vk::Format::eD32SfloatS8Uint},
         vk::FormatFeatureFlagBits::eDepthStencilAttachment);
-    depthW_ = w; depthH_ = h;
+    const auto colorFormat = ctx_.headless ? kOffscreenFormat : swapchainFormat_;
+    const auto supported = [&](vk::Format format, vk::ImageUsageFlags use) {
+        return ctx_.physical.getImageFormatProperties(format, vk::ImageType::e2D,
+            vk::ImageTiling::eOptimal, use, {}).sampleCounts;
+    };
+    const auto& limits = ctx_.props.limits;
+    const auto common = limits.framebufferColorSampleCounts & limits.framebufferDepthSampleCounts
+        & supported(colorFormat, vk::ImageUsageFlagBits::eColorAttachment)
+        & supported(depthFormat_, vk::ImageUsageFlagBits::eDepthStencilAttachment);
+    using Samples = vk::SampleCountFlagBits;
+    samples_ = (common & Samples::e4) ? Samples::e4 :
+               (common & Samples::e2) ? Samples::e2 : Samples::e1;
+    std::cout << "[engine] target " << w << "x" << h << ", samples "
+              << static_cast<unsigned>(samples_) << "\n";
 
     vk::ImageCreateInfo ici{};
     ici.setImageType(vk::ImageType::e2D)
        .setFormat(depthFormat_)
        .setExtent({w, h, 1})
        .setMipLevels(1).setArrayLayers(1)
-       .setSamples(vk::SampleCountFlagBits::e1)
+       .setSamples(samples_)
        .setTiling(vk::ImageTiling::eOptimal)
        .setUsage(vk::ImageUsageFlagBits::eDepthStencilAttachment)
        .setSharingMode(vk::SharingMode::eExclusive);
@@ -233,13 +246,27 @@ void Engine::createDepthResources(uint32_t w, uint32_t h) {
     vi.setImage(depthImage_).setViewType(vk::ImageViewType::e2D).setFormat(depthFormat_)
       .setSubresourceRange({depthAspect(depthFormat_), 0, 1, 0, 1});
     depthView_ = ctx_.device.createImageView(vi);
+    if (samples_ == Samples::e1) return;
+
+    ici.setFormat(colorFormat).setUsage(vk::ImageUsageFlagBits::eColorAttachment);
+    msColor_ = ctx_.device.createImage(ici);
+    req = ctx_.device.getImageMemoryRequirements(msColor_);
+    ai.setAllocationSize(req.size)
+      .setMemoryTypeIndex(ctx_.findMemoryType(req.memoryTypeBits, vk::MemoryPropertyFlagBits::eDeviceLocal));
+    msMemory_ = ctx_.device.allocateMemory(ai);
+    ctx_.device.bindImageMemory(msColor_, msMemory_, 0);
+    vi.setImage(msColor_).setFormat(colorFormat)
+      .setSubresourceRange({vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1});
+    msView_ = ctx_.device.createImageView(vi);
 }
 
-void Engine::destroyDepthResources() {
+void Engine::destroyRenderTargets() {
     if (depthView_) { ctx_.device.destroyImageView(depthView_); depthView_ = VK_NULL_HANDLE; }
     if (depthImage_) { ctx_.device.destroyImage(depthImage_); depthImage_ = VK_NULL_HANDLE; }
     if (depthMemory_) { ctx_.device.freeMemory(depthMemory_); depthMemory_ = VK_NULL_HANDLE; }
-    depthW_ = depthH_ = 0;
+    if (msView_) { ctx_.device.destroyImageView(msView_); msView_ = nullptr; }
+    if (msColor_) { ctx_.device.destroyImage(msColor_); msColor_ = nullptr; }
+    if (msMemory_) { ctx_.device.freeMemory(msMemory_); msMemory_ = nullptr; }
 }
 
 // ---------------------------------------------------------------------------
@@ -247,24 +274,21 @@ void Engine::destroyDepthResources() {
 // ---------------------------------------------------------------------------
 
 void Engine::createRenderPass(vk::Format colorFormat) {
-    std::array<vk::AttachmentDescription, 2> attachments{{
-        vk::AttachmentDescription{}
-            .setFormat(colorFormat)
-            .setSamples(vk::SampleCountFlagBits::e1)
-            .setLoadOp(vk::AttachmentLoadOp::eClear)
-            .setStoreOp(vk::AttachmentStoreOp::eStore)
-            .setInitialLayout(vk::ImageLayout::eUndefined)
-            .setFinalLayout(ctx_.headless ? vk::ImageLayout::eTransferSrcOptimal
-                                          : vk::ImageLayout::ePresentSrcKHR),
-        vk::AttachmentDescription{}
-            .setFormat(depthFormat_)
-            .setSamples(vk::SampleCountFlagBits::e1)
-            .setLoadOp(vk::AttachmentLoadOp::eClear)
-            .setStoreOp(vk::AttachmentStoreOp::eDontCare)
-            .setInitialLayout(vk::ImageLayout::eUndefined)
-            .setFinalLayout(vk::ImageLayout::eUndefined),
-    }};
-
+    // A single-sample swapchain/readback target receives the resolved color.
+    const auto outputLayout = ctx_.headless ? vk::ImageLayout::eTransferSrcOptimal
+                                            : vk::ImageLayout::ePresentSrcKHR;
+    std::array<vk::AttachmentDescription, 3> attachments{};
+    attachments[0].setFormat(colorFormat).setSamples(samples_)
+        .setLoadOp(vk::AttachmentLoadOp::eClear)
+        .setStoreOp(msView_ ? vk::AttachmentStoreOp::eDontCare : vk::AttachmentStoreOp::eStore)
+        .setFinalLayout(msView_ ? vk::ImageLayout::eColorAttachmentOptimal : outputLayout);
+    attachments[1].setFormat(depthFormat_).setSamples(samples_)
+        .setLoadOp(vk::AttachmentLoadOp::eClear).setStoreOp(vk::AttachmentStoreOp::eDontCare)
+        .setFinalLayout(vk::ImageLayout::eDepthStencilAttachmentOptimal);
+    attachments[2].setFormat(colorFormat).setSamples(vk::SampleCountFlagBits::e1)
+        .setLoadOp(vk::AttachmentLoadOp::eDontCare).setStoreOp(vk::AttachmentStoreOp::eStore)
+        .setFinalLayout(outputLayout);
+    vk::AttachmentReference resolve{2, vk::ImageLayout::eColorAttachmentOptimal};
     std::array<vk::AttachmentReference, 2> refs{{
         {0, vk::ImageLayout::eColorAttachmentOptimal},
         {1, vk::ImageLayout::eDepthStencilAttachmentOptimal},
@@ -276,7 +300,8 @@ void Engine::createRenderPass(vk::Format colorFormat) {
            .setPDepthStencilAttachment(&refs[1]);
 
     vk::RenderPassCreateInfo rci{};
-    rci.setAttachments(attachments).setSubpasses(subpass);
+    if (msView_) subpass.setPResolveAttachments(&resolve);
+    rci.setAttachmentCount(msView_ ? 3u : 2u).setPAttachments(attachments.data()).setSubpasses(subpass);
     renderPass_ = ctx_.device.createRenderPass(rci);
 }
 
@@ -333,7 +358,7 @@ void Engine::createGraphicsPipeline() {
       .setLineWidth(1.0f);
 
     vk::PipelineMultisampleStateCreateInfo ms{};
-    ms.setRasterizationSamples(vk::SampleCountFlagBits::e1);
+    ms.setRasterizationSamples(samples_);
 
     std::array<vk::PipelineColorBlendAttachmentState, 1> blend{{
         vk::PipelineColorBlendAttachmentState{}
@@ -400,8 +425,12 @@ void Engine::createSwapchain() {
 
     swapchainExtent_.width = caps.currentExtent.width;
     swapchainExtent_.height = caps.currentExtent.height;
-    if (swapchainExtent_.width == 0xFFFFFFFFu) swapchainExtent_.width = cfg_.width;
-    if (swapchainExtent_.height == 0xFFFFFFFFu) swapchainExtent_.height = cfg_.height;
+    if (caps.currentExtent.width == UINT32_MAX) {
+        // Wayland reports a variable extent. Use actual pixels, including HiDPI scaling.
+        int width, height;
+        glfwGetFramebufferSize(window_, &width, &height);
+        swapchainExtent_ = vk::Extent2D{uint32_t(std::max(width,1)), uint32_t(std::max(height,1))};
+    }
     swapchainExtent_.width = std::clamp(swapchainExtent_.width, caps.minImageExtent.width, caps.maxImageExtent.width);
     swapchainExtent_.height = std::clamp(swapchainExtent_.height, caps.minImageExtent.height, caps.maxImageExtent.height);
 
@@ -426,8 +455,8 @@ void Engine::createSwapchain() {
        .setPresentMode(presentMode)
        .setClipped(VK_TRUE);
 
+    std::array<uint32_t, 2> fams{ctx_.graphicsFamily, ctx_.presentFamily};
     if (ctx_.graphicsFamily != ctx_.presentFamily) {
-        std::array<uint32_t, 2> fams{ctx_.graphicsFamily, ctx_.presentFamily};
         sci.setImageSharingMode(vk::SharingMode::eConcurrent).setQueueFamilyIndices(fams);
     } else {
         sci.setImageSharingMode(vk::SharingMode::eExclusive);
@@ -445,6 +474,8 @@ void Engine::createSwapchain() {
 }
 
 void Engine::cleanupSwapchain() {
+    for (auto sem : presentSemaphores_) ctx_.device.destroySemaphore(sem);
+    presentSemaphores_.clear();
     for (auto fb : swapchainFbs_) ctx_.device.destroyFramebuffer(fb);
     swapchainFbs_.clear();
     for (auto v : swapchainViews_) ctx_.device.destroyImageView(v);
@@ -469,9 +500,9 @@ void Engine::recreateSwapchain() {
 
     ctx_.device.waitIdle();
     cleanupSwapchain();
-    destroyDepthResources();
+    destroyRenderTargets();
     createSwapchain();
-    createDepthResources(swapchainExtent_.width, swapchainExtent_.height);
+    createRenderTargets(swapchainExtent_.width, swapchainExtent_.height);
     createFramebuffers();
 }
 
@@ -509,16 +540,18 @@ void Engine::createOffscreen() {
     headlessPixels_.resize(pixels);
 }
 
+vk::Framebuffer Engine::makeFramebuffer(vk::ImageView target, vk::Extent2D extent) {
+    std::array<vk::ImageView, 3> views{msView_ ? msView_ : target, depthView_, target};
+    vk::FramebufferCreateInfo fi{};
+    fi.setRenderPass(renderPass_).setPAttachments(views.data()).setAttachmentCount(msView_ ? 3u : 2u)
+      .setWidth(extent.width).setHeight(extent.height).setLayers(1);
+    return ctx_.device.createFramebuffer(fi);
+}
+
 void Engine::createFramebuffers() {
     for (auto view : swapchainViews_) {
-        std::array<vk::ImageView, 2> attachments{view, depthView_};
-        vk::FramebufferCreateInfo fi{};
-        fi.setRenderPass(renderPass_)
-          .setAttachments(attachments)
-          .setWidth(swapchainExtent_.width)
-          .setHeight(swapchainExtent_.height)
-          .setLayers(1);
-        swapchainFbs_.push_back(ctx_.device.createFramebuffer(fi));
+        swapchainFbs_.push_back(makeFramebuffer(view, swapchainExtent_));
+        presentSemaphores_.push_back(ctx_.device.createSemaphore(vk::SemaphoreCreateInfo{}));
     }
 }
 
@@ -585,15 +618,11 @@ bool Engine::initHeadless(const EngineConfig& cfg) {
     createSceneResources();
     createDefaultTexture();
     createOffscreen();
-    createDepthResources(cfg_.width, cfg_.height);
+    createRenderTargets(cfg_.width, cfg_.height);
     createRenderPass(kOffscreenFormat);
     createGraphicsPipeline();
 
-    std::array<vk::ImageView, 2> attachments{offscreenColorView_, depthView_};
-    vk::FramebufferCreateInfo fi{};
-    fi.setRenderPass(renderPass_).setAttachments(attachments)
-      .setWidth(cfg_.width).setHeight(cfg_.height).setLayers(1);
-    offscreenFb_ = ctx_.device.createFramebuffer(fi);
+    offscreenFb_ = makeFramebuffer(offscreenColorView_, {cfg_.width, cfg_.height});
 
     std::cout << "[engine] headless init ok (" << cfg_.width << "x" << cfg_.height << ")\n";
     return true;
@@ -633,15 +662,14 @@ bool Engine::initWindowed(GLFWwindow* window, const EngineConfig& cfg) {
     createSceneResources();
     createDefaultTexture();
     createSwapchain();
-    createDepthResources(swapchainExtent_.width, swapchainExtent_.height);
+    createRenderTargets(swapchainExtent_.width, swapchainExtent_.height);
     createRenderPass(swapchainFormat_);
     createGraphicsPipeline();
     createFramebuffers();
 
-    // One command pool + one command buffer per frame in flight, so resetting
-    // frame N's pool can never disturb a command buffer another in-flight frame
-    // is still executing (fixes the shared-pool race).
-    maxFramesInFlight_ = std::max(2u, static_cast<uint32_t>(swapchainImages_.size()));
+
+    // The scene UBO, depth and MSAA images are shared. Finish their previous use before reuse.
+
     frameCommandPools_.resize(maxFramesInFlight_);
     frameCommandBuffers_.resize(maxFramesInFlight_);
     for (uint32_t i = 0; i < maxFramesInFlight_; ++i) {
@@ -660,7 +688,7 @@ bool Engine::initWindowed(GLFWwindow* window, const EngineConfig& cfg) {
     for (auto& f : inFlightFences_)
         f = ctx_.device.createFence(vk::FenceCreateInfo{vk::FenceCreateFlagBits::eSignaled});
     imageAvailableSemaphore_ = ctx_.device.createSemaphore(vk::SemaphoreCreateInfo{});
-    presentSemaphore_ = ctx_.device.createSemaphore(vk::SemaphoreCreateInfo{});
+
 
     std::cout << "[engine] windowed init ok (" << swapchainExtent_.width << "x" << swapchainExtent_.height
               << ", " << swapchainImages_.size() << " images)\n";
@@ -698,9 +726,9 @@ void Engine::shutdown() {
     if (sceneSetLayout_) { ctx_.device.destroyDescriptorSetLayout(sceneSetLayout_); sceneSetLayout_ = VK_NULL_HANDLE; }
     if (objectSetLayout_) { ctx_.device.destroyDescriptorSetLayout(objectSetLayout_); objectSetLayout_ = VK_NULL_HANDLE; }
 
-    destroyDepthResources();
-
+    cleanupSwapchain();
     if (offscreenFb_) { ctx_.device.destroyFramebuffer(offscreenFb_); offscreenFb_ = VK_NULL_HANDLE; }
+    destroyRenderTargets();
     if (offscreenColorView_) { ctx_.device.destroyImageView(offscreenColorView_); offscreenColorView_ = VK_NULL_HANDLE; }
     if (offscreenColor_) { ctx_.device.destroyImage(offscreenColor_); offscreenColor_ = VK_NULL_HANDLE; }
     if (offscreenColorMem_) { ctx_.device.freeMemory(offscreenColorMem_); offscreenColorMem_ = VK_NULL_HANDLE; }
@@ -710,8 +738,6 @@ void Engine::shutdown() {
         if (m) ctx_.device.freeMemory(m);
     }
 
-    cleanupSwapchain();
-
     for (auto p : frameCommandPools_) ctx_.device.destroyCommandPool(p);
     frameCommandPools_.clear();
     frameCommandBuffers_.clear();
@@ -719,7 +745,7 @@ void Engine::shutdown() {
     for (auto& f : inFlightFences_) ctx_.device.destroyFence(f);
     inFlightFences_.clear();
     if (imageAvailableSemaphore_) { ctx_.device.destroySemaphore(imageAvailableSemaphore_); imageAvailableSemaphore_ = VK_NULL_HANDLE; }
-    if (presentSemaphore_) { ctx_.device.destroySemaphore(presentSemaphore_); presentSemaphore_ = VK_NULL_HANDLE; }
+
 
     if (surface_) { ctx_.instance.destroySurfaceKHR(surface_, nullptr, dispatch_); surface_ = VK_NULL_HANDLE; }
 }
@@ -782,13 +808,13 @@ void Engine::renderHeadlessFrame() {
     vk::ImageMemoryBarrier barrier{};
     barrier.setOldLayout(vk::ImageLayout::eTransferSrcOptimal)
            .setNewLayout(vk::ImageLayout::eTransferSrcOptimal)
-           .setSrcAccessMask(vk::AccessFlagBits::eTransferWrite)
+           .setSrcAccessMask(vk::AccessFlagBits::eColorAttachmentWrite)
            .setDstAccessMask(vk::AccessFlagBits::eTransferRead)
            .setSrcQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
            .setDstQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
            .setImage(offscreenColor_)
            .setSubresourceRange({vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1});
-    cmd.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer, vk::PipelineStageFlagBits::eTransfer,
+    cmd.pipelineBarrier(vk::PipelineStageFlagBits::eColorAttachmentOutput, vk::PipelineStageFlagBits::eTransfer,
                         {}, {}, {}, barrier);
 
     vk::BufferImageCopy region{};
@@ -823,22 +849,19 @@ void Engine::renderWindowedFrame() {
     const uint32_t fenceIdx = currentFrame_;
     if (ctx_.device.waitForFences(inFlightFences_[fenceIdx], VK_TRUE, UINT64_MAX) != vk::Result::eSuccess)
         throw std::runtime_error("renderWindowedFrame: fence wait failed");
-    ctx_.device.resetFences(inFlightFences_[fenceIdx]);
 
-    auto acquire = ctx_.device.acquireNextImageKHR(swapchain_, UINT64_MAX, imageAvailableSemaphore_,
-                                                   vk::Fence{}, dispatch_);
-    // Out-of-date / surface-lost (resize, occlusion): rebuild and skip this frame.
-    if (acquire.result != vk::Result::eSuccess && acquire.result != vk::Result::eSuboptimalKHR) {
-        recreateSwapchain();
-        framebufferResized_ = false;
+
+    uint32_t imageIndex = 0;
+    auto acquired = ctx_.device.acquireNextImageKHR(swapchain_, UINT64_MAX, imageAvailableSemaphore_,
+                                                    vk::Fence{}, &imageIndex, dispatch_);
+    if (acquired == vk::Result::eErrorOutOfDateKHR) {
+        framebufferResized_ = true;
         return;
     }
-    const uint32_t imageIndex = acquire.value;
-    if (imageIndex >= swapchainFbs_.size()) {
-        recreateSwapchain();
-        framebufferResized_ = false;
-        return;
-    }
+    if (acquired != vk::Result::eSuccess && acquired != vk::Result::eSuboptimalKHR)
+        throw std::runtime_error("Vulkan image acquisition failed");
+    if (imageIndex >= swapchainFbs_.size())
+        throw std::runtime_error("Invalid swapchain image index");
 
     // Use this frame-in-flight's own pool/buffer; resetting it can only affect
     // this frame's previous command buffer, which the fence wait above proved idle.
@@ -849,13 +872,14 @@ void Engine::renderWindowedFrame() {
     updateSceneUBO();
 
     std::array<vk::Semaphore, 1> waitSem{imageAvailableSemaphore_};
-    std::array<vk::Semaphore, 1> signalSem{presentSemaphore_};
+    std::array<vk::Semaphore, 1> signalSem{presentSemaphores_[imageIndex]};
     std::array<vk::PipelineStageFlags, 1> waitStage{vk::PipelineStageFlagBits::eColorAttachmentOutput};
     std::array<vk::CommandBuffer, 1> cmds{cmd};
     vk::SubmitInfo si{};
     si.setWaitSemaphores(waitSem).setWaitDstStageMask(waitStage)
       .setCommandBuffers(cmds)
       .setSignalSemaphores(signalSem);
+    ctx_.device.resetFences(inFlightFences_[fenceIdx]);
     ctx_.graphicsQueue.submit(si, inFlightFences_[fenceIdx]);
 
     std::array<vk::SwapchainKHR, 1> sw{swapchain_};
@@ -863,7 +887,11 @@ void Engine::renderWindowedFrame() {
     vk::PresentInfoKHR pi{};
     pi.setWaitSemaphores(signalSem)
       .setSwapchainCount(1).setPSwapchains(sw.data()).setPImageIndices(idx.data());
-    (void)ctx_.presentQueue.presentKHR(pi, dispatch_);
+    const auto result = ctx_.presentQueue.presentKHR(&pi, dispatch_);
+    if (result == vk::Result::eErrorOutOfDateKHR || result == vk::Result::eSuboptimalKHR)
+        framebufferResized_ = true;
+    else if (result != vk::Result::eSuccess)
+        throw std::runtime_error("Vulkan presentation failed");
 
     currentFrame_ = (currentFrame_ + 1) % maxFramesInFlight_;
 }

@@ -67,9 +67,10 @@ int main(int argc, char** argv) {
     std::string outPath = "frame.png";
     std::string photoArg;
     std::string shaderDir;
-    uint32_t width = 1280, height = 720, frames = 1;
+    uint32_t width = 2560, height = 1440, frames = 1;
     double animDeg = 0.0; // headless: orbit the camera this many degrees per frame
     bool headless = false;
+    bool fullscreen = false;
     bool smokeTest = false; // windowed: render, resize, render, exit (self-check)
 
     for (int i = 1; i < argc; i++) {
@@ -83,6 +84,7 @@ int main(int argc, char** argv) {
         else if (a == "--photo")      { if (auto v = next()) photoArg = v; }
         else if (a == "--shader-dir") { if (auto v = next()) shaderDir = v; }
         else if (a == "--animate")    { if (auto v = next()) animDeg = std::strtod(v, nullptr); }
+        else if (a == "--fullscreen") fullscreen = true;
         else if (a == "--smoke-test") smokeTest = true;
     }
     if (frames == 0) frames = 1;
@@ -111,8 +113,16 @@ int main(int argc, char** argv) {
     // ---- windowed ----
     if (!glfwInit()) { std::cerr << "[demo] glfwInit failed\n"; return 1; }
     glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
+    GLFWmonitor* monitor = fullscreen ? glfwGetPrimaryMonitor() : nullptr;
+    if (monitor) {
+        const auto* mode = glfwGetVideoMode(monitor);
+        if (!mode) { glfwTerminate(); return 1; }
+        cfg.width = width = static_cast<uint32_t>(mode->width);
+        cfg.height = height = static_cast<uint32_t>(mode->height);
+        glfwWindowHint(GLFW_REFRESH_RATE, mode->refreshRate);
+    }
     GLFWwindow* window = glfwCreateWindow(static_cast<int>(width), static_cast<int>(height),
-                                          "vkengine", nullptr, nullptr);
+                                          "vkengine", monitor, nullptr);
     if (!window) { std::cerr << "[demo] window creation failed\n"; glfwTerminate(); return 1; }
     glfwSetWindowUserPointer(window, &engine);
     glfwSetFramebufferSizeCallback(window, [](GLFWwindow* w, int, int) {

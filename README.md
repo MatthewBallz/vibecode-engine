@@ -12,7 +12,7 @@ windowed (GLFW) and a headless offscreen path.
 ## Character models
 
 The two static figures in `assets/models/` use linearized vertex paint, baked ambient
-occlusion and a soft cel shader. Cobalt has 58,304 triangles and Ember has 67,956.
+occlusion and a soft cel shader. Cobalt has 169,600 triangles and Ember has 188,344.
 The models are posed meshes without skeletons or animations. Drag with the left
 mouse button to orbit. Use the wheel to inspect faces and outfit details.
 
@@ -45,9 +45,10 @@ and scale of each figure are set in `app/DemoScene.cpp`.
 - **Orbit camera** with mouse look and zoom (windowed).
 - **Window-resize handling** — the swapchain, depth target and framebuffers are
   recreated on resize; the projection aspect tracks the live render target.
-- **Proper frame synchronization** — one command pool + command buffer per
-  frame in flight, per-frame fences and semaphores, and swapchain-acquire error
-  handling.
+- **Anti-aliasing** uses 4× MSAA when both the color and depth formats support it,
+  falling back to 2× or 1×. Both render paths log the pixel dimensions and sample count.
+- **Synchronization** uses one frame in flight for the shared targets and uniform
+  buffer, with one presentation semaphore per swapchain image.
 - **Headless rendering** for verification / CI — renders to PNG or PPM without
   a window, with an optional camera turntable (`--animate`).
 - **Cross-platform** — Linux (GCC/Clang, X11/Wayland via GLFW) and Windows
@@ -143,11 +144,11 @@ The executable is `vkengine_demo`; the engine is the static library `vkengine`.
 ## Running
 
 ```sh
-# Windowed (default 1280x720)
+# Windowed (default 2560x1440)
 ./build/linux-gcc-release/vkengine_demo
 
-# Headless render to PNG (no window) — e.g. the 1920x1080 showcase frame
-./build/linux-gcc-release/vkengine_demo --headless --out render.png --width 1920 --height 1080
+# Headless render to PNG (no window) — e.g. the 2560x1440 showcase frame
+./build/linux-gcc-release/vkengine_demo --headless --out render.png --width 2560 --height 1440
 
 # Camera turntable: N frames, orbiting <deg> per frame
 ./build/linux-gcc-release/vkengine_demo --headless --frames 60 --animate 6 --out turn.png
@@ -162,7 +163,8 @@ The executable is `vkengine_demo`; the engine is the static library `vkengine`.
 |---|---|
 | `--headless` | render offscreen instead of opening a window |
 | `--out <path>` | output image; `.png` (default) or `.ppm` |
-| `--width` / `--height` | render size (default 1280×720) |
+| `--fullscreen` | use the current video mode of the primary display |
+| `--width` / `--height` | render size (default 2560×1440) |
 | `--frames <n>` | number of frames to render headless (default 1) |
 | `--animate <deg>` | headless: orbit the camera this many degrees per frame |
 | `--photo <path>` | override the photograph file |

@@ -1,0 +1,209 @@
+# vkengine
+
+A cross-platform 3D engine written in modern **C++20** on top of **Vulkan**,
+with a small demonstration scene. It renders forward-shaded (Blinn-Phong)
+geometry with an sRGB-correct color pipeline, mipmapped textures, and both a
+windowed (GLFW) and a headless offscreen path.
+
+![Rendered demo scene](render.png)
+
+*The demo scene: a checkered ground plane, a red cube, a blue sphere, and a
+framed 16:9 photograph — rendered headless at 1920×1080.*
+
+---
+
+## Features
+
+- **Vulkan renderer** — instance / physical & logical device / queue selection,
+  a windowed swapchain path and a headless offscreen path that shares the same
+  render pass, pipeline and scene code.
+- **Correct color pipeline** — color textures are uploaded as `*_SRGB` so the
+  sampler decodes to linear light, lighting runs in linear space, and the
+  fragment shader re-encodes with the exact sRGB transfer function (no double
+  gamma, no washed-out colors).
+- **RAII resource management** — `Texture`, `Mesh`, `Engine` and `VulkanContext`
+  own and release their GPU resources deterministically; buffer memory is
+  tracked so a recycled `VkBuffer` handle can never resolve to freed memory.
+- **Mipmapped, filtered textures** — full mip chains generated on the GPU via
+  blits, trilinear min/mag filtering, configurable addressing.
+- **Universal image loading** — PNG / JPEG / BMP / TGA decoded with
+  [`stb_image`](https://github.com/nothings/stb); images are read from disk at
+  startup, so a texture can be swapped without recompiling.
+- **Procedural geometry** — cube, sphere, plane, quad and box builders.
+- **Orbit camera** with mouse look and zoom (windowed).
+- **Window-resize handling** — the swapchain, depth target and framebuffers are
+  recreated on resize; the projection aspect tracks the live render target.
+- **Proper frame synchronization** — one command pool + command buffer per
+  frame in flight, per-frame fences and semaphores, and swapchain-acquire error
+  handling.
+- **Headless rendering** for verification / CI — renders to PNG or PPM without
+  a window, with an optional camera turntable (`--animate`).
+- **Cross-platform** — Linux (GCC/Clang, X11/Wayland via GLFW) and Windows
+  (MSVC / Visual Studio 2022), one code base, CMake presets for both.
+- **Build-time shader compilation** — GLSL → SPIR-V via `glslangValidator` or
+  `glslc`.
+
+## Architecture
+
+```
+vkengine/
+├── CMakeLists.txt          # engine library + demo app, presets-driven
+├── CMakePresets.json       # GCC/Clang (Ninja) + MSVC (VS2022), Debug/Release
+├── shaders/                # mesh.vert / mesh.frag  ->  SPIR-V at build time
+├── assets/textures/        # andrey.png (the framed photograph)
+├── src/                    # ---- engine library (target: vkengine) ----
+│   ├── VulkanContext.{h,cpp}  # instance, device, queues, memory, buffers
+│   ├── Texture.{h,cpp}        # RAII image/view/sampler, sRGB, mipmaps
+│   ├── ImageLoader.{h,cpp}    # stb_image PNG/JPEG decode -> RGBA8
+│   ├── Mesh.{h,cpp}           # vertex/index/UBO + descriptor set, geometry
+│   ├── Engine.{h,cpp}         # scene, pipeline, swapchain/offscreen, frames
+│   └── Camera.h               # orbit camera, view/projection matrices
+├── app/                    # ---- demo application (target: vkengine_demo) ----
+│   ├── main.cpp               # CLI, window loop, image output
+│   └── DemoScene.{h,cpp}      # builds ground / cube / sphere / framed photo
+└── third_party/
+    ├── vulkan-headers/     # vendored Vulkan-Headers (C + C++ HPP)
+    └── stb/                # vendored stb_image / stb_image_write
+```
+
+**Binding model.** Set 0 holds the scene uniform block (view/projection, light,
+ambient); set 1 holds a per-object uniform block (model, albedo, material) plus
+a combined image sampler. One graphics pipeline draws every mesh.
+
+**Two render targets, one code path.** Windowed mode renders into the swapchain
+and presents; headless mode renders into an offscreen image and copies it into
+a host-visible readback buffer. Both use the same render pass, pipeline and
+`recordSceneDraws`, so what you verify headless is what you see windowed.
+
+## Dependencies
+
+| Dependency | Purpose | Notes |
+|---|---|---|
+| Vulkan loader | runtime | `vulkan-icd-loader` / Windows Vulkan runtime |
+| GLFW 3 | windowing, input | X11/Wayland on Linux |
+| GLM | math (header-only) | |
+| Vulkan-Headers | Vulkan C/C++ API | **vendored** (`third_party/vulkan-headers`) |
+| stb_image / stb_image_write | image load / PNG output | **vendored** (`third_party/stb`) |
+| CMake ≥ 3.22, Ninja | build | |
+| C++20 compiler | GCC / Clang / MSVC 2022 | |
+| `glslangValidator` **or** `glslc` | GLSL → SPIR-V | ships with the Vulkan SDK |
+
+Linux (package names; adjust to your distro):
+
+```sh
+# Arch
+sudo pacman -S vulkan-icd-loader glfw-sdk glm glslang cmake ninja
+# Debian/Ubuntu
+sudo apt install libvulkan1 libglfw3 libglm-dev glslang-tools cmake ninja-build
+```
+
+Windows: install the [Vulkan SDK](https://vulkan.lunarg.com/) (loader +
+`glslangValidator` + headers) and provide GLFW and GLM, e.g. via
+[vcpkg](https://vcpkg.io) (`vcpkg install glfw3 glm`) or your package manager
+of choice.
+
+## Building
+
+Using the presets (recommended):
+
+```sh
+# Linux — GCC or Clang, Debug or Release
+cmake --preset linux-gcc-release
+cmake --build --preset linux-gcc-release
+# variants: linux-gcc-debug, linux-clang-debug, linux-clang-release
+
+# Windows — MSVC / Visual Studio 2022 (x64), from a VS developer prompt
+cmake --preset windows-msvc-release
+cmake --build --preset windows-msvc-release --config Release
+```
+
+Or drive CMake directly:
+
+```sh
+cmake -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+```
+
+The executable is `vkengine_demo`; the engine is the static library `vkengine`.
+
+## Running
+
+```sh
+# Windowed (default 1280x720)
+./build/linux-gcc-release/vkengine_demo
+
+# Headless render to PNG (no window) — e.g. the 1920x1080 showcase frame
+./build/linux-gcc-release/vkengine_demo --headless --out render.png --width 1920 --height 1080
+
+# Camera turntable: N frames, orbiting <deg> per frame
+./build/linux-gcc-release/vkengine_demo --headless --frames 60 --animate 6 --out turn.png
+
+# Windowed self-check (renders, resizes the window, exits 0)
+./build/linux-gcc-release/vkengine_demo --smoke-test
+```
+
+### Command-line options
+
+| Flag | Meaning |
+|---|---|
+| `--headless` | render offscreen instead of opening a window |
+| `--out <path>` | output image; `.png` (default) or `.ppm` |
+| `--width` / `--height` | render size (default 1280×720) |
+| `--frames <n>` | number of frames to render headless (default 1) |
+| `--animate <deg>` | headless: orbit the camera this many degrees per frame |
+| `--photo <path>` | override the photograph file |
+| `--shader-dir <path>` | override where SPIR-V is loaded from |
+| `--smoke-test` | windowed self-check: render, resize, render, exit |
+
+### Controls (windowed)
+
+| Input | Action |
+|---|---|
+| Left-drag mouse | orbit the camera |
+| Scroll wheel | zoom |
+| `Esc` | quit |
+
+## Replacing the photograph
+
+The framed picture is loaded from disk at startup, so you can swap it **without
+recompiling**:
+
+1. Replace `assets/textures/andrey.png` (any PNG/JPEG the engine can decode).
+2. Re-run the program.
+
+The image is mapped onto a fixed **16:9** quad, so a 16:9 source fills it
+exactly; a different aspect ratio is stretched to fit. To use an alternate file
+without touching `assets/`, pass `--photo /path/to/image.png`. The on-disk
+image is only ever read — never modified or transmitted.
+
+## Limitations
+
+- **No Vulkan Validation Layer in the development environment used here.** The
+  Khronos validation layer is not installed and cannot be added without system
+  privileges, so correctness was verified by a clean `-Wall -Wextra` build
+  (GCC *and* Clang, Debug *and* Release), an ASan/UBSan/LSan run (no engine-code
+  leaks or UB), and headless/windowed runtime tests. The engine already enables
+  `VK_LAYER_KHRONOS_validation` automatically when it is present.
+- **Windows/MSVC support is written for but not executed here** — the
+  development machine is Linux, so the MSVC path is untested on real hardware.
+- Single physical device (discrete-GPU preferred); no multi-GPU.
+- No device-loss / surface-loss recovery beyond swapchain recreation.
+- Forward Blinn-Phong only: no shadow maps, no PBR/IBL, no post-processing.
+- Headless mode still requires a working Vulkan device (no software fallback
+  unless one such as lavapipe is installed).
+
+## Roadmap
+
+- Shadow maps and a deferred or clustered forward+ path.
+- PBR materials with image-based lighting.
+- Device-loss and surface-loss recovery.
+- GPU-driven culling and instancing.
+- Compressed texture formats (KTX2/Basis).
+- A CI job that runs the headless renderer under the validation layer.
+- Gamepad input and a richer demo scene.
+
+## Third-party licenses
+
+Vulkan-Headers are Apache-2.0; stb_image / stb_image_write are public domain
+(UFL-1.0 / Unlicense); GLFW is Zlib/libpng; GLM is Happy-Browse/Brown. See the
+respective headers for details.

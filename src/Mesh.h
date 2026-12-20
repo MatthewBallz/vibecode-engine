@@ -1,0 +1,80 @@
+#pragma once
+#include <vulkan/vulkan.hpp>
+#include <glm/glm.hpp>
+#include <vector>
+#include <cstdint>
+#include "VulkanContext.h"
+
+namespace vkeng {
+
+struct Vertex {
+    glm::vec3 pos;
+    glm::vec3 normal;
+    glm::vec2 uv;
+};
+
+// Mirrors the ObjectUBO block in the shaders (std140, 96 bytes).
+struct ObjectUBO {
+    glm::mat4 model;     // 64
+    glm::vec4 color;     // 16  xyz albedo, w alpha
+    glm::vec4 material;  // 16  x shininess, y specular intensity
+};
+static_assert(sizeof(ObjectUBO) == 96, "ObjectUBO must be 96 bytes");
+
+struct MeshInitInfo {
+    VulkanContext* ctx = nullptr;
+    vk::DescriptorPool descriptorPool{};
+    vk::DescriptorSetLayout objectSetLayout{}; // set 1: UBO + combined image sampler
+    vk::ImageView textureView{};
+    vk::Sampler sampler{};
+};
+
+// A drawable object: vertex/index buffers, a per-object uniform buffer, and the
+// descriptor set binding them together with a texture.
+class Mesh {
+public:
+    bool init(const MeshInitInfo& info, const std::vector<Vertex>& vertices,
+              const std::vector<uint32_t>& indices);
+    void destroy();
+
+    void setModel(glm::mat4 m) { model_ = m; uploadUniforms(); }
+    void setColor(glm::vec4 c) { color_ = c; uploadUniforms(); }
+    void setMaterial(float shininess, float specular) {
+        shininess_ = shininess; specular_ = specular; uploadUniforms();
+    }
+    void setTexture(vk::ImageView view, vk::Sampler sampler);
+
+    uint32_t indexCount() const { return indexCount_; }
+    vk::DescriptorSet descriptorSet() const { return descriptorSet_; }
+    vk::Buffer vertexBuffer() const { return vertexBuffer_; }
+    vk::Buffer indexBuffer() const { return indexBuffer_; }
+    glm::mat4 model() const { return model_; }
+
+    // ---- procedural geometry (fill verts/idx) ----
+    static void makeCube(std::vector<Vertex>& verts, std::vector<uint32_t>& idx, float size = 1.0f);
+    static void makeSphere(std::vector<Vertex>& verts, std::vector<uint32_t>& idx,
+                           float radius, uint32_t sectors, uint32_t stacks);
+    static void makePlane(std::vector<Vertex>& verts, std::vector<uint32_t>& idx,
+                          float size, uint32_t subdiv);
+
+private:
+    void uploadUniforms();
+
+    VulkanContext* ctx_ = nullptr;
+    vk::Buffer vertexBuffer_{};
+    vk::Buffer indexBuffer_{};
+    uint32_t indexCount_ = 0;
+    vk::Buffer objectUBO_{};
+    void* objectUBOMapped_ = nullptr;
+    vk::DescriptorSet descriptorSet_{};
+    vk::ImageView textureView_{};
+    vk::Sampler sampler_{};
+    bool destroyed_ = false;
+
+    glm::mat4 model_ = glm::mat4(1.0f);
+    glm::vec4 color_ = {1.0f, 1.0f, 1.0f, 1.0f};
+    float shininess_ = 32.0f;
+    float specular_ = 0.5f;
+};
+
+} // namespace vkeng

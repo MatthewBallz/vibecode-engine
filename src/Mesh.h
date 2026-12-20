@@ -11,6 +11,7 @@ struct Vertex {
     glm::vec3 pos;
     glm::vec3 normal;
     glm::vec2 uv;
+    glm::vec3 tint{1.0f};
 };
 
 // Mirrors the ObjectUBO block in the shaders (std140, 96 bytes).
@@ -42,6 +43,7 @@ public:
     void setMaterial(float shininess, float specular) {
         shininess_ = shininess; specular_ = specular; uploadUniforms();
     }
+    void setIllustrated() { illustrated_ = true; uploadUniforms(); }
     void setTexture(vk::ImageView view, vk::Sampler sampler);
 
     uint32_t indexCount() const { return indexCount_; }
@@ -76,6 +78,7 @@ private:
     vk::DescriptorSet descriptorSet_{};
     vk::ImageView textureView_{};
     vk::Sampler sampler_{};
+    bool illustrated_ = false;
     bool destroyed_ = false;
 
     glm::mat4 model_ = glm::mat4(1.0f);

@@ -12,10 +12,10 @@ namespace vkeng {
 
 namespace {
 
-// Vertex layout sanity: packed pos(12)+normal(12)+uv(8) = 32, matching the
-// shader's attribute locations 0/1/2.
+// Vertex layout sanity: packed pos(12)+normal(12)+uv(8)+tint(12) = 44, matching the
+// shader's attribute locations 0/1/2/3.
 static_assert(sizeof(glm::vec3) == 12, "glm::vec3 must be 12 bytes");
-static_assert(sizeof(Vertex) == 32, "Vertex must be 32 bytes (packed)");
+static_assert(sizeof(Vertex) == 44, "Vertex must be 44 bytes (packed)");
 
 // Offscreen target stays UNORM; the shader gamma/sRGB-encodes its linear
 // lighting output, so no double conversion happens on readback.
@@ -303,13 +303,15 @@ void Engine::createGraphicsPipeline() {
 
     vk::VertexInputBindingDescription binding{};
     binding.setBinding(0).setStride(sizeof(Vertex)).setInputRate(vk::VertexInputRate::eVertex);
-    std::array<vk::VertexInputAttributeDescription, 3> attrs{{
+    std::array<vk::VertexInputAttributeDescription, 4> attrs{{
         vk::VertexInputAttributeDescription{}.setLocation(0).setBinding(0)
             .setFormat(vk::Format::eR32G32B32Sfloat).setOffset(offsetof(Vertex, pos)),
         vk::VertexInputAttributeDescription{}.setLocation(1).setBinding(0)
             .setFormat(vk::Format::eR32G32B32Sfloat).setOffset(offsetof(Vertex, normal)),
         vk::VertexInputAttributeDescription{}.setLocation(2).setBinding(0)
             .setFormat(vk::Format::eR32G32Sfloat).setOffset(offsetof(Vertex, uv)),
+        vk::VertexInputAttributeDescription{}.setLocation(3).setBinding(0)
+            .setFormat(vk::Format::eR32G32B32Sfloat).setOffset(offsetof(Vertex, tint)),
     }};
     vk::PipelineVertexInputStateCreateInfo vi{};
     vi.setVertexBindingDescriptions(binding).setVertexAttributeDescriptions(attrs);

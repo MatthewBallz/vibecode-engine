@@ -1,6 +1,6 @@
 #version 450
 
-// Per-vertex attributes (matches C++ Vertex struct: pos, normal, uv)
+// Per-vertex attributes (matches C++ Vertex struct: pos, normal, uv, tint)
 layout(location = 0) in vec3 inPos;
 layout(location = 1) in vec3 inNormal;
 layout(location = 2) in vec2 inTexCoord;
@@ -19,14 +19,18 @@ layout(set = 0, binding = 0) uniform SceneUBO {
 layout(set = 1, binding = 0) uniform ObjectUBO {
     mat4 model;       // offset 0
     vec4 color;       // offset 64  xyz = albedo, w = alpha
-    vec4 material;    // offset 80  x = shininess, y = specular intensity
+    vec4 material;    // offset 80  x = shininess, y = specular intensity, z = illustrated shading
 } object;
 
 layout(location = 0) out vec3 fragPos;     // world-space position
 layout(location = 1) out vec3 fragNormal;  // world-space normal
 layout(location = 2) out vec2 fragTexCoord;
 
+layout(location = 3) in vec3 inTint;
+layout(location = 3) out vec3 fragTint;
+
 void main() {
+    fragTint = inTint;
     vec4 worldPos = object.model * vec4(inPos, 1.0);
     fragPos = worldPos.xyz;
     // Uniform scale + rotation only in this demo, so mat3(model) preserves

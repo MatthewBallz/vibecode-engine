@@ -74,7 +74,7 @@ void Mesh::uploadUniforms() {
     ObjectUBO data{};
     data.model = model_;
     data.color = color_;
-    data.material = glm::vec4(shininess_, specular_, 0.0f, 0.0f);
+    data.material = glm::vec4(shininess_, specular_, illustrated_ ? 1.0f : 0.0f, 0.0f);
     std::memcpy(objectUBOMapped_, &data, sizeof(data));
 }
 

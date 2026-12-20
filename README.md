@@ -7,8 +7,20 @@ windowed (GLFW) and a headless offscreen path.
 
 ![Rendered demo scene](render.png)
 
-*The demo scene: a checkered ground plane, a red cube, a blue sphere, and a
-framed 16:9 photograph — rendered headless at 1920×1080.*
+*Cobalt and Ember in the Vulkan gallery, with the original framed reference and material samples.*
+
+## Character models
+
+The two static figures in `assets/models/` use linearized vertex paint, baked ambient
+occlusion and a soft cel shader. Cobalt has 58,304 triangles and Ember has 67,956.
+The models are posed meshes without skeletons or animations. Drag with the left
+mouse button to orbit. Use the wheel to inspect faces and outfit details.
+
+The demo reads binary little-endian PLY files with exactly these vertex properties
+in order: six floats (x, y, z, nx, ny, nz), then three sRGB bytes (red, green,
+blue). Faces are triangles with a byte count and three unsigned 32-bit indices.
+The local up axis is +Y, forward is +Z, and the feet sit at y=0. The placement
+and scale of each figure are set in `app/DemoScene.cpp`.
 
 ---
 
@@ -50,6 +62,7 @@ vkengine/
 ├── CMakeLists.txt          # engine library + demo app, presets-driven
 ├── CMakePresets.json       # GCC/Clang (Ninja) + MSVC (VS2022), Debug/Release
 ├── shaders/                # mesh.vert / mesh.frag  ->  SPIR-V at build time
+├── assets/models/          # static Cobalt and Ember meshes
 ├── assets/textures/        # andrey.png (the framed photograph)
 ├── src/                    # ---- engine library (target: vkengine) ----
 │   ├── VulkanContext.{h,cpp}  # instance, device, queues, memory, buffers
@@ -60,7 +73,8 @@ vkengine/
 │   └── Camera.h               # orbit camera, view/projection matrices
 ├── app/                    # ---- demo application (target: vkengine_demo) ----
 │   ├── main.cpp               # CLI, window loop, image output
-│   └── DemoScene.{h,cpp}      # builds ground / cube / sphere / framed photo
+│   ├── Character.{h,cpp}      # vertex-painted PLY reader
+│   └── DemoScene.{h,cpp}      # gallery, figures, props, and camera
 └── third_party/
     ├── vulkan-headers/     # vendored Vulkan-Headers (C + C++ HPP)
     └── stb/                # vendored stb_image / stb_image_write
@@ -188,7 +202,7 @@ image is only ever read — never modified or transmitted.
   development machine is Linux, so the MSVC path is untested on real hardware.
 - Single physical device (discrete-GPU preferred); no multi-GPU.
 - No device-loss / surface-loss recovery beyond swapchain recreation.
-- Forward Blinn-Phong only: no shadow maps, no PBR/IBL, no post-processing.
+- Forward Blinn-Phong and illustrated shading: no shadow maps, no PBR/IBL, no post-processing.
 - Headless mode still requires a working Vulkan device (no software fallback
   unless one such as lavapipe is installed).
 

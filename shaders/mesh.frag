@@ -27,6 +27,7 @@ layout(location = 0) in vec3 fragPos;
 layout(location = 1) in vec3 fragNormal;
 layout(location = 2) in vec2 fragTexCoord;
 
+layout(location = 3) in vec3 fragTint;
 layout(location = 0) out vec4 outColor;
 
 // Exact sRGB transfer function (OETF), the inverse of the hardware sRGB decode.
@@ -45,7 +46,7 @@ void main() {
     vec3 V = normalize(scene.viewPos.xyz - fragPos);
 
     vec4 texColor = texture(tex, fragTexCoord);
-    vec3 albedo = object.color.xyz * texColor.xyz; // linear
+    vec3 albedo = object.color.xyz * texColor.xyz * fragTint; // linear
 
     // Ambient + Lambertian diffuse + Blinn-Phong specular, all in linear light.
     vec3 ambient = scene.ambient.xyz * albedo;
@@ -58,6 +59,17 @@ void main() {
     vec3 specular = object.material.y * spec * scene.lightColor.xyz;
 
     vec3 rgb = ambient + diffuse + specular;
+
+    if (object.material.z > 0.5) {
+        // Soft cel transitions, cool bounce, and a narrow grazing highlight.
+        float key = dot(N,L);
+        vec3 fill = mix(vec3(0.42,0.44,0.57), vec3(0.89,0.87,0.91),
+                        smoothstep(-0.15,0.04,key));
+        float rim = pow(1.0-clamp(dot(N,V),0.0,1.0), 3.0);
+        vec3 edge = mix(vec3(0.12,0.48,0.83),vec3(1.0,0.49,0.15),smoothstep(-0.4,0.4,fragPos.x));
+        rgb = albedo * (fill + 0.32*ndotl) + specular * 0.45
+            + edge * rim * (0.13+0.38*max(N.y,0.0));
+    }
 
     // Encode linear -> sRGB for the UNORM color target / display.
     outColor = vec4(linearToSrgb(rgb), object.color.w * texColor.a);

@@ -70,6 +70,7 @@ int main(int argc, char** argv) {
     uint32_t width = 2560, height = 1440, frames = 1;
     double animDeg = 0.0; // headless: orbit the camera this many degrees per frame
     bool headless = false;
+    bool closeUp = false;
     bool fullscreen = false;
     bool smokeTest = false; // windowed: render, resize, render, exit (self-check)
 
@@ -84,6 +85,7 @@ int main(int argc, char** argv) {
         else if (a == "--photo")      { if (auto v = next()) photoArg = v; }
         else if (a == "--shader-dir") { if (auto v = next()) shaderDir = v; }
         else if (a == "--animate")    { if (auto v = next()) animDeg = std::strtod(v, nullptr); }
+        else if (a == "--close-up")   closeUp = true;
         else if (a == "--fullscreen") fullscreen = true;
         else if (a == "--smoke-test") smokeTest = true;
     }
@@ -96,9 +98,15 @@ int main(int argc, char** argv) {
     cfg.width = width;
     cfg.height = height;
 
+    auto setupScene = [&] {
+        vkeng::buildDemoScene(engine, resolvePhotoPath(photoArg));
+        if (closeUp)
+            engine.camera() = vkeng::Camera({-.04f, 1.735f, .2f}, 5.2f, 90.f, -6.5f, 14.f);
+    };
+
     if (headless) {
         if (!engine.initHeadless(cfg)) return 1;
-        vkeng::buildDemoScene(engine, resolvePhotoPath(photoArg));
+        setupScene();
         for (uint32_t f = 0; f < frames; f++) {
             if (f > 0 && animDeg != 0.0)
                 engine.camera().orbit(static_cast<float>(animDeg), 0.0f);
@@ -133,7 +141,7 @@ int main(int argc, char** argv) {
     if (!engine.initWindowed(window, cfg)) {
         glfwDestroyWindow(window); glfwTerminate(); return 1;
     }
-    vkeng::buildDemoScene(engine, resolvePhotoPath(photoArg));
+    setupScene();
 
     glfwSetKeyCallback(window, [](GLFWwindow* w, int key, int, int action, int) {
         if (key == GLFW_KEY_ESCAPE && action == GLFW_PRESS) glfwSetWindowShouldClose(w, GLFW_TRUE);

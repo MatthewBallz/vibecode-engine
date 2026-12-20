@@ -28,6 +28,13 @@ void buildFrame(std::vector<vkeng::Vertex> &verts, std::vector<uint32_t> &idx, f
 using namespace vkeng;
 using V = glm::vec3;
 
+struct Placement {
+    V center;
+    float scale, yaw, footX, footZ;
+};
+const Placement cobalt{{-.275f,0,.205f},.335f,-34.f,.525f,.065f};
+const Placement ember{{.275f,0,-.205f},.35f,-23.f,.63f,.21f};
+
 // Batch the display stands, their inlaid rings and the gallery backdrop.
 struct Stage {
     std::vector<Vertex> vertices;
@@ -45,22 +52,24 @@ struct Stage {
         indices.insert(indices.end(), {i, i + 1, i + 2, i, i + 2, i + 3});
     }
     // Carry the foot contact shading in the platform's vertex colors.
-    void top(float x) {
-        const float yaw = glm::radians(x < 0 ? -122.f : -18.f);
-        const float scale = x < 0 ? .335f : .35f;
+    void top() {
         for (int i = 0; i < 120; ++i) {
             for (int j = 0; j <= 32; ++j) {
                 float a = glm::radians(3.f * i);
-                V p = V(std::sin(a), 0, std::cos(a)) * (.48f * j / 32);
-                float u = (p.x * std::cos(yaw) - p.z * std::sin(yaw)) / scale;
-                float v = (p.z * std::cos(yaw) + p.x * std::sin(yaw)) / scale;
+                V p = V(std::sin(a), 0, std::cos(a)) * (.84f * j / 32);
                 float shade = 1.f;
-                for (float s : {-1.f, 1.f}) {
-                    float dx = (u - s * (x < 0 ? .525f : .63f)) / .286f;
-                    float dz = (v - .088f - s * (x < 0 ? .065f : .21f)) / .53f;
-                    shade -= .98f * std::exp(-dx * dx - dz * dz);
+                for (auto actor : {cobalt, ember}) {
+                    float yaw = glm::radians(actor.yaw);
+                    V local = (p - actor.center) / actor.scale;
+                    float u = local.x * std::cos(yaw) - local.z * std::sin(yaw);
+                    float v = local.z * std::cos(yaw) + local.x * std::sin(yaw);
+                    for (float sign : {-1.f, 1.f}) {
+                        float dx = (u - sign * actor.footX) / .286f;
+                        float dz = (v - .088f - sign * actor.footZ) / .53f;
+                        shade *= 1.f - .98f * std::exp(-dx * dx - dz * dz);
+                    }
                 }
-                vertices.push_back({V(x, .12f, x < 0 ? .245f : -.245f) + p, V(0, 1, 0), {}, V(.049f, .073f, .124f) * shade});
+                vertices.push_back({p + V(0,.12f,0), V(0,1,0), {}, V(.049f,.073f,.124f) * shade});
             }
         }
         auto first = static_cast<uint32_t>(vertices.size()) - 120 * 33;
@@ -94,13 +103,16 @@ struct Stage {
         for (float s : {-1.f, 1.f})
             box({s * 6, .345f, -5.95f}, {12, .018f, .1f}, s < 0 ? blue : orange);
     }
-    void stand(float x, V accent) {
-        top(x);
-        V origin(x, 0, x < 0 ? .245f : -.245f);
+    void stand(V blue, V orange) {
+        top();
+        V origin(0);
         const V dark(.013f, .02f, .045f), metal(.062f, .085f, .125f);
         for (int i = 0; i < 120; ++i) {
             float a = glm::radians(3.f * i), b = glm::radians(3.f * (i + 1));
             V p(std::sin(a), 0, std::cos(a)), q(std::sin(b), 0, std::cos(b));
+            V accent = i < 60 ? orange : blue;
+            p *= 1.75f;
+            q *= 1.75f;
             auto band = [&](float r, float h, float r2, float h2, V col) {
                 V bottom = origin + V(0, h, 0), top = origin + V(0, h2, 0);
                 strip(bottom + p * r, bottom + q * r, top + q * r2, top + p * r2,
@@ -143,8 +155,7 @@ namespace vkeng {
 void buildDemoScene(Engine &engine, const std::string &photoPath) {
     Stage stage;
     const V blue(.023f, .69f, 1.5f), orange(1.48f, .32f, .025f);
-    stage.stand(-.49f, blue);
-    stage.stand(.49f, orange);
+    stage.stand(blue, orange);
     stage.halo(-.8f, blue);
     stage.halo(.8f, orange);
     stage.wall(blue, orange);
@@ -169,8 +180,8 @@ void buildDemoScene(Engine &engine, const std::string &photoPath) {
     auto dir = std::filesystem::path(VKENGINE_ASSET_DIR) / "models";
     if (!std::filesystem::exists(dir))
         dir = "assets/models";
-    addCharacter(engine, dir / "cobalt.ply", {-.49f, .121f, .245f}, .335f, -122.f);
-    addCharacter(engine, dir / "ember.ply", {.49f, .121f, -.245f}, .35f, -18.f);
+    addCharacter(engine, dir / "cobalt.ply", cobalt.center + V(0,.121f,0), cobalt.scale, cobalt.yaw);
+    addCharacter(engine, dir / "ember.ply", ember.center + V(0,.121f,0), ember.scale, ember.yaw);
     // Ground: checker-textured plane.
     Texture *checker = engine.makeCheckerTexture(16);
     std::vector<Vertex> gv;
@@ -243,6 +254,6 @@ void buildDemoScene(Engine &engine, const std::string &photoPath) {
     }
 
     engine.setLight(V(-.35f, .83f, .63f), V(.93f, .915f, .91f), V(.35f, .38f, .49f));
-    engine.camera() = Camera({0, 1.26f, 0}, 4.02f, 90.f, 4.5f, 44.f);
+    engine.camera() = Camera({0, 1.22f, 0}, 3.99f, 90.f, 3.5f, 44.f);
 }
 } // namespace vkeng

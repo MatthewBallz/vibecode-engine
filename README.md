@@ -12,8 +12,11 @@ windowed (GLFW) and a headless offscreen path.
 ## Character models
 
 The two static figures in `assets/models/` use linearized vertex paint, baked ambient
-occlusion and a soft cel shader. Cobalt has 169,600 triangles and Ember has 188,344.
-The models are posed meshes without skeletons or animations. Drag with the left
+occlusion and a soft cel shader. Cobalt has 172,168 triangles and Ember has 188,592.
+The two bare-chested athletes share a platform. Cobalt leans forward and
+looks up to his left while Ember rests his right hand on Cobalt's shoulder.
+Both meshes have a fixed pose without skeletons or animations. Pass
+`--close-up` for a waist-up view in either windowed or headless mode. Drag with the left
 mouse button to orbit. Use the wheel to inspect faces and outfit details.
 
 The demo reads binary little-endian PLY files with exactly these vertex properties

@@ -2,13 +2,14 @@
 #include <vulkan/vulkan.hpp>
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
-#include <vector>
-#include <string>
-#include <memory>
 #include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
 #include "VulkanContext.h"
 #include "Mesh.h"
 #include "Camera.h"
+#include "Texture.h"
 
 struct GLFWwindow;
 
@@ -31,10 +32,15 @@ struct EngineConfig {
     bool headless = false;
 };
 
+// Owns the Vulkan context, the scene graph and all GPU resources. Windowed
+// mode renders to a GLFW-created swapchain; headless mode renders offscreen
+// and exposes the pixels for readback. All textures created through the
+// Engine are owned by it and released on shutdown (no leaks, no dangling
+// handles handed to Meshes).
 class Engine {
 public:
+    Engine();
     ~Engine();
-    Engine() = default;
     Engine(const Engine&) = delete;
     Engine& operator=(const Engine&) = delete;
 
@@ -42,9 +48,24 @@ public:
     bool initHeadless(const EngineConfig& cfg);
     void shutdown();
 
+    // ---- textures (all owned by the Engine) ----
+    // Create a texture from tightly packed RGBA8 pixels.
+    Texture* createTexture(uint32_t width, uint32_t height, const void* rgba,
+                           const TextureParams& params = {});
+    // Decode an image file (PNG/JPEG/...) and upload it. Returns nullptr on failure.
+    Texture* loadTextureFile(const std::string& path, const TextureParams& params = {});
+    // Procedural checkerboard; useful for showing ground perspective.
+    Texture* makeCheckerTexture(uint32_t cells,
+                                glm::vec3 a = glm::vec3(0.9f),
+                                glm::vec3 b = glm::vec3(0.25f, 0.3f, 0.35f));
+    // 1x1 white texture (created during init).
+    Texture* defaultTexture() const { return defaultTex_; }
+
     // ---- scene ----
+    // Adds a mesh textured with `texture` (must outlive the mesh; the Engine
+    // owns it). Returns nullptr if geometry is empty or allocation failed.
     Mesh* addMesh(const std::vector<Vertex>& verts, const std::vector<uint32_t>& indices,
-                  vk::ImageView texView, vk::Sampler texSampler);
+                  Texture* texture);
     void setLight(glm::vec3 dirTowardLight, glm::vec3 color, glm::vec3 ambient);
 
     Camera& camera() { return camera_; }
@@ -52,46 +73,48 @@ public:
     uint32_t width() const { return cfg_.width; }
     uint32_t height() const { return cfg_.height; }
 
-    vk::ImageView defaultTextureView() const { return defaultTexView_; }
-    vk::Sampler defaultSampler() const { return defaultSampler_; }
-
-    // Procedural checkerboard texture (great for showing ground perspective).
-    bool makeCheckerTexture(uint32_t cells, vk::ImageView& outView, vk::Sampler& outSampler,
-                            glm::vec3 a = glm::vec3(0.9f),
-                            glm::vec3 b = glm::vec3(0.25f, 0.3f, 0.35f));
+    // Override where SPIR-V is loaded from (defaults to the build-time dir).
+    void setShaderDirectory(std::string dir) { shaderDirectory_ = std::move(dir); }
 
     // ---- rendering ----
     void renderWindowedFrame();
-    // Renders one frame offscreen and leaves RGBA8 pixels in headlessPixels().
+    // Renders one frame offscreen; RGBA8 pixels land in headlessPixels().
     void renderHeadlessFrame();
     const std::vector<uint8_t>& headlessPixels() const { return headlessPixels_; }
+
+    // Called by the host (GLFW framebuffer-size callback) to request swapchain
+    // recreation on the next frame.
+    void onFramebufferResize() { framebufferResized_ = true; }
 
 private:
     void createDescriptorLayouts();
     void createDescriptorPool();
     void createSceneResources();
     void createDefaultTexture();
-    bool createTexture2D(uint32_t w, uint32_t h, vk::Format fmt, const void* data, size_t dataSize,
-                         vk::SamplerAddressMode addr, vk::Filter mag, vk::Filter min,
-                         vk::ImageView& outView, vk::Sampler& outSampler,
-                         vk::Image& outImage, vk::DeviceMemory& outMem);
-    void createDepthResources(uint32_t w, uint32_t h, vk::Format& outFormat);
+    void createDepthResources(uint32_t w, uint32_t h);
+    void destroyDepthResources();
     void createSwapchain();
+    void cleanupSwapchain();
+    void recreateSwapchain();
     void createOffscreen();
     void createRenderPass(vk::Format colorFormat);
-    void createGraphicsPipeline(vk::Format colorFormat, vk::Format depthFormat);
-    void createFramebuffers(vk::Format colorFormat);
+    void createGraphicsPipeline();
+    void createFramebuffers();
     void updateSceneUBO();
     void recordSceneDraws(vk::CommandBuffer cmd, vk::Extent2D extent);
     void recordCommandBuffer(vk::CommandBuffer cmd, vk::Framebuffer fb, vk::Extent2D extent);
-    vk::Format findSupportedFormat(const std::vector<vk::Format>& candidates, vk::FormatFeatureFlags feats);
+    static vk::Format findSupportedFormat(vk::PhysicalDevice physical,
+                                          const std::vector<vk::Format>& candidates,
+                                          vk::FormatFeatureFlags feats);
     void readbackOffscreen();
 
     VulkanContext ctx_;
     EngineConfig cfg_;
     Camera camera_;
+    GLFWwindow* window_ = nullptr;
+    std::string shaderDirectory_;
+
     // Dynamic dispatch for extension functions (swapchain, surface caps).
-    // Core calls use HPP's default dispatcher.
     vk::detail::DispatchLoaderDynamic dispatch_{};
 
     // descriptors
@@ -109,13 +132,13 @@ private:
     vk::PipelineCache pipelineCache_{};
     vk::Format depthFormat_{};
 
-    // depth (shared)
+    // depth (shared, sized to the current render target)
     vk::Image depthImage_{};
     vk::DeviceMemory depthMemory_{};
     vk::ImageView depthView_{};
     uint32_t depthW_ = 0, depthH_ = 0;
 
-    // windowed
+    // windowed / swapchain
     vk::SurfaceKHR surface_{};
     vk::SwapchainKHR swapchain_{};
     vk::Format swapchainFormat_{};
@@ -124,30 +147,31 @@ private:
     std::vector<vk::Image> swapchainImages_;
     std::vector<vk::ImageView> swapchainViews_;
     std::vector<vk::Framebuffer> swapchainFbs_;
-    std::vector<vk::CommandBuffer> windowCmdBuffers_;
     std::vector<vk::Fence> inFlightFences_;
     vk::Semaphore imageAvailableSemaphore_{};
     vk::Semaphore presentSemaphore_{};
     uint32_t currentFrame_ = 0;
     uint32_t maxFramesInFlight_ = 2;
+    bool framebufferResized_ = false;
+    // One command pool + one command buffer per frame in flight, so resetting
+    // a pool never touches a command buffer another in-flight frame is using.
+    std::vector<vk::CommandPool> frameCommandPools_;
+    std::vector<vk::CommandBuffer> frameCommandBuffers_;
 
-    // offscreen
+    // offscreen (headless)
     vk::Image offscreenColor_{};
     vk::DeviceMemory offscreenColorMem_{};
     vk::ImageView offscreenColorView_{};
     vk::Framebuffer offscreenFb_{};
     vk::Buffer readbackBuffer_{};
-    vk::DeviceMemory readbackMem_{};
     std::vector<uint8_t> headlessPixels_;
 
-    // default texture
-    vk::Image defaultTexImage_{};
-    vk::DeviceMemory defaultTexMem_{};
-    vk::ImageView defaultTexView_{};
-    vk::Sampler defaultSampler_{};
-
+    // resources
+    Texture* defaultTex_ = nullptr;
+    std::vector<std::unique_ptr<Texture>> textures_;
     std::vector<std::unique_ptr<Mesh>> meshes_;
     bool shutdownDone_ = false;
+
     glm::vec3 lightDir_ = glm::normalize(glm::vec3(0.4f, 0.85f, 0.35f));
     glm::vec3 lightColor_ = glm::vec3(1.0f, 0.98f, 0.94f);
     glm::vec3 ambient_ = glm::vec3(0.18f, 0.2f, 0.25f);

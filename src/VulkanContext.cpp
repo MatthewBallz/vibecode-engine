@@ -7,11 +7,6 @@
 namespace vkeng {
 
 namespace {
-bool extensionAvailable(const std::vector<vk::ExtensionProperties>& avail, const char* name) {
-    for (const auto& e : avail)
-        if (std::strcmp(e.extensionName, name) == 0) return true;
-    return false;
-}
 bool layerAvailable(const std::vector<vk::LayerProperties>& avail, const char* name) {
     for (const auto& l : avail)
         if (std::strcmp(l.layerName, name) == 0) return true;
@@ -112,13 +107,15 @@ void VulkanContext::createDeviceAndQueues(const ContextInit& ci) {
     if (!headless) {
         vk::detail::DispatchLoaderDynamic idd(instance, vkGetInstanceProcAddr);
         vk::Bool32 gfxCanPresent = VK_FALSE;
-        physical.getSurfaceSupportKHR(gfx, ci.surface, &gfxCanPresent, idd);
+        // Result ignored on purpose: the out-param defaults to VK_FALSE, so a
+        // failed query just means "this family cannot present".
+        (void)physical.getSurfaceSupportKHR(gfx, ci.surface, &gfxCanPresent, idd);
         if (gfxCanPresent == VK_TRUE) {
             pres = gfx;
         } else {
             for (size_t i = 0; i < fams.size(); i++) {
                 vk::Bool32 ok = VK_FALSE;
-                physical.getSurfaceSupportKHR((uint32_t)i, ci.surface, &ok, idd);
+                (void)physical.getSurfaceSupportKHR((uint32_t)i, ci.surface, &ok, idd);
                 if (ok == VK_TRUE) { pres = (uint32_t)i; break; }
             }
             separate = (pres != gfx);
@@ -245,7 +242,8 @@ void VulkanContext::submitAndWait(const std::vector<vk::CommandBuffer>& cmdBuffe
     vk::SubmitInfo si{};
     si.setCommandBuffers(cmdBuffers);
     graphicsQueue.submit(si, fence);
-    device.waitForFences(fence, VK_TRUE, UINT64_MAX);
+    if (device.waitForFences(fence, VK_TRUE, UINT64_MAX) != vk::Result::eSuccess)
+        throw std::runtime_error("submitAndWait: fence wait failed");
     device.destroyFence(fence);
 }
 

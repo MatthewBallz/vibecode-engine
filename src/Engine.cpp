@@ -1,33 +1,26 @@
 #include "Engine.h"
+#include "ImageLoader.h"
 #include <GLFW/glfw3.h>
-#include <iostream>
-#include <fstream>
-#include <cstring>
-#include <array>
-#include <cstddef>
 #include <algorithm>
+#include <array>
+#include <cstring>
+#include <fstream>
+#include <iostream>
+#include <stdexcept>
 
 namespace vkeng {
 
 namespace {
 
-// Layout sanity: packed pos(12)+normal(12)+uv(8) = 32, matching the shader's
-// natural attribute packing at locations 0/1/2.
+// Vertex layout sanity: packed pos(12)+normal(12)+uv(8) = 32, matching the
+// shader's attribute locations 0/1/2.
 static_assert(sizeof(glm::vec3) == 12, "glm::vec3 must be 12 bytes");
 static_assert(sizeof(Vertex) == 32, "Vertex must be 32 bytes (packed)");
 
+// Offscreen target stays UNORM; the shader gamma/sRGB-encodes its linear
+// lighting output, so no double conversion happens on readback.
 constexpr vk::Format kOffscreenFormat = vk::Format::eB8G8R8A8Unorm;
-constexpr std::array<float, 4> kClearColor{{0.13f, 0.16f, 0.22f, 1.0f}}; // sky (gamma-encoded)
-
-std::vector<char> readFileBytes(const std::string& path) {
-    std::ifstream f(path, std::ios::ate | std::ios::binary);
-    if (!f) { std::cerr << "[engine] cannot open " << path << "\n"; return {}; }
-    std::streamsize size = f.tellg();
-    f.seekg(0);
-    std::vector<char> buf(size);
-    f.read(buf.data(), size);
-    return buf;
-}
+constexpr std::array<float, 4> kClearColor{{0.13f, 0.16f, 0.22f, 1.0f}}; // sky
 
 vk::ImageAspectFlags depthAspect(vk::Format f) {
     if (f == vk::Format::eD24UnormS8Uint || f == vk::Format::eD32SfloatS8Uint)
@@ -35,7 +28,25 @@ vk::ImageAspectFlags depthAspect(vk::Format f) {
     return vk::ImageAspectFlagBits::eDepth;
 }
 
+// Read a SPIR-V file and reinterpret its bytes as little-endian 32-bit words.
+// (Never build the word vector from char iterators — that widens each byte.)
+std::vector<uint32_t> loadSpirv(const std::string& path) {
+    std::ifstream f(path, std::ios::ate | std::ios::binary);
+    if (!f) throw std::runtime_error("missing SPIR-V module: " + path);
+    const std::streamsize size = f.tellg();
+    if (size <= 0 || (size % static_cast<std::streamsize>(sizeof(uint32_t))) != 0)
+        throw std::runtime_error("invalid SPIR-V module: " + path);
+    f.seekg(0);
+    std::vector<char> bytes(static_cast<size_t>(size));
+    f.read(bytes.data(), size);
+    std::vector<uint32_t> code(static_cast<size_t>(size) / sizeof(uint32_t));
+    std::memcpy(code.data(), bytes.data(), code.size() * sizeof(uint32_t));
+    return code;
+}
+
 } // namespace
+
+Engine::Engine() : shaderDirectory_(VKENGINE_SHADER_DIR) {}
 
 Engine::~Engine() { shutdown(); }
 
@@ -44,7 +55,7 @@ Engine::~Engine() { shutdown(); }
 // ---------------------------------------------------------------------------
 
 void Engine::createDescriptorLayouts() {
-    // Set 0: scene UBO (view/proj/light), read by both stages.
+    // Set 0: scene UBO, read by both stages.
     vk::DescriptorSetLayoutBinding sceneBinding{};
     sceneBinding.setBinding(0)
         .setDescriptorType(vk::DescriptorType::eUniformBuffer)
@@ -124,133 +135,75 @@ void Engine::updateSceneUBO() {
 }
 
 // ---------------------------------------------------------------------------
-// Textures
+// Textures (all owned by the Engine; see Texture for the RAII resource)
 // ---------------------------------------------------------------------------
 
-bool Engine::createTexture2D(uint32_t w, uint32_t h, vk::Format fmt, const void* data, size_t dataSize,
-                             vk::SamplerAddressMode addr, vk::Filter mag, vk::Filter minFilter,
-                             vk::ImageView& outView, vk::Sampler& outSampler,
-                             vk::Image& outImage, vk::DeviceMemory& outMem) {
-    vk::ImageCreateInfo ici{};
-    ici.setImageType(vk::ImageType::e2D)
-       .setFormat(fmt)
-       .setExtent({w, h, 1})
-       .setMipLevels(1).setArrayLayers(1)
-       .setSamples(vk::SampleCountFlagBits::e1)
-       .setTiling(vk::ImageTiling::eOptimal)
-       .setUsage(vk::ImageUsageFlagBits::eTransferDst | vk::ImageUsageFlagBits::eSampled)
-       .setSharingMode(vk::SharingMode::eExclusive);
-    outImage = ctx_.device.createImage(ici);
-
-    vk::MemoryRequirements req = ctx_.device.getImageMemoryRequirements(outImage);
-    vk::MemoryAllocateInfo ai{};
-    ai.setAllocationSize(req.size)
-     .setMemoryTypeIndex(ctx_.findMemoryType(req.memoryTypeBits, vk::MemoryPropertyFlagBits::eDeviceLocal));
-    outMem = ctx_.device.allocateMemory(ai);
-    ctx_.device.bindImageMemory(outImage, outMem, 0);
-
-    // Stage the pixels through a host-visible buffer.
-    vk::Buffer staging = ctx_.createBuffer(
-        dataSize, vk::BufferUsageFlagBits::eTransferSrc,
-        vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent,
-        data, dataSize);
-
-    vk::CommandBuffer cmd = ctx_.device.allocateCommandBuffers(
-        vk::CommandBufferAllocateInfo{ctx_.commandPool, vk::CommandBufferLevel::ePrimary, 1})[0];
-    cmd.begin(vk::CommandBufferBeginInfo{vk::CommandBufferUsageFlagBits::eOneTimeSubmit});
-
-    vk::ImageMemoryBarrier toDst{};
-    toDst.setOldLayout(vk::ImageLayout::eUndefined)
-         .setNewLayout(vk::ImageLayout::eTransferDstOptimal)
-         .setSrcQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
-         .setDstQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
-         .setImage(outImage)
-         .setSubresourceRange({vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1});
-    cmd.pipelineBarrier(vk::PipelineStageFlagBits::eTopOfPipe, vk::PipelineStageFlagBits::eTransfer,
-                        {}, {}, {}, toDst);
-
-    vk::BufferImageCopy copy{};
-    copy.setBufferOffset(0)
-        .setImageSubresource({vk::ImageAspectFlagBits::eColor, 0, 0, 1})
-        .setImageOffset({0, 0, 0})
-        .setImageExtent({w, h, 1});
-    cmd.copyBufferToImage(staging, outImage, vk::ImageLayout::eTransferDstOptimal, copy);
-
-    vk::ImageMemoryBarrier toRead{};
-    toRead.setOldLayout(vk::ImageLayout::eTransferDstOptimal)
-          .setNewLayout(vk::ImageLayout::eShaderReadOnlyOptimal)
-          .setSrcQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
-          .setDstQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
-          .setImage(outImage)
-          .setSubresourceRange({vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1});
-    cmd.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer, vk::PipelineStageFlagBits::eFragmentShader,
-                        {}, {}, {}, toRead);
-
-    cmd.end();
-    ctx_.submitAndWait({cmd});
-    ctx_.device.freeCommandBuffers(ctx_.commandPool, {cmd});
-    vk::DeviceMemory stagingMem = ctx_.getBufferMemory(staging);
-    ctx_.destroyBuffer(staging);
-    ctx_.device.freeMemory(stagingMem);
-
-    vk::ImageViewCreateInfo vi{};
-    vi.setImage(outImage).setViewType(vk::ImageViewType::e2D).setFormat(fmt)
-      .setSubresourceRange({vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1});
-    outView = ctx_.device.createImageView(vi);
-
-    vk::SamplerCreateInfo si{};
-    si.setMagFilter(mag).setMinFilter(minFilter)
-      .setAddressModeU(addr).setAddressModeV(addr).setAddressModeW(addr)
-      .setMipmapMode(vk::SamplerMipmapMode::eNearest)
-      .setMinLod(0.0f).setMaxLod(0.0f)
-      .setBorderColor(vk::BorderColor::eFloatOpaqueWhite);
-    outSampler = ctx_.device.createSampler(si);
-    return true;
+Texture* Engine::createTexture(uint32_t width, uint32_t height, const void* rgba,
+                               const TextureParams& params) {
+    auto tex = std::make_unique<Texture>();
+    if (!tex->createFromRGBA8(ctx_, width, height, rgba, params)) {
+        std::cerr << "[engine] texture creation failed (" << width << "x" << height << ")\n";
+        return nullptr;
+    }
+    textures_.push_back(std::move(tex));
+    return textures_.back().get();
 }
 
-void Engine::createDefaultTexture() {
-    uint8_t white[4] = {255, 255, 255, 255};
-    createTexture2D(1, 1, vk::Format::eR8G8B8A8Unorm, white, sizeof(white),
-                    vk::SamplerAddressMode::eRepeat, vk::Filter::eLinear, vk::Filter::eLinear,
-                    defaultTexView_, defaultSampler_, defaultTexImage_, defaultTexMem_);
+Texture* Engine::loadTextureFile(const std::string& path, const TextureParams& params) {
+    ImageData img;
+    if (!loadImageFile(path, img)) return nullptr;
+    return createTexture(img.width, img.height, img.rgba.data(), params);
 }
 
-bool Engine::makeCheckerTexture(uint32_t cells, vk::ImageView& outView, vk::Sampler& outSampler,
-                                glm::vec3 a, glm::vec3 b) {
-    uint32_t res = cells * 8; // 8 px per cell
-    std::vector<uint8_t> px(res * res * 4);
-    auto toByte = [](float c) { return static_cast<uint8_t>(std::clamp(c, 0.0f, 1.0f) * 255.0f); };
+Texture* Engine::makeCheckerTexture(uint32_t cells, glm::vec3 a, glm::vec3 b) {
+    const uint32_t res = cells * 8; // 8 px per cell
+    std::vector<uint8_t> px(static_cast<size_t>(res) * res * 4);
+    auto toByte = [](float c) {
+        return static_cast<uint8_t>(std::clamp(c, 0.0f, 1.0f) * 255.0f);
+    };
     for (uint32_t y = 0; y < res; y++) {
         for (uint32_t x = 0; x < res; x++) {
-            bool on = ((x / 8) + (y / 8)) % 2 == 0;
-            glm::vec3 c = on ? a : b;
-            uint8_t* p = &px[(y * res + x) * 4];
+            const bool on = ((x / 8) + (y / 8)) % 2 == 0;
+            const glm::vec3 c = on ? a : b;
+            uint8_t* p = &px[(static_cast<size_t>(y) * res + x) * 4];
             p[0] = toByte(c.r); p[1] = toByte(c.g); p[2] = toByte(c.b); p[3] = 255;
         }
     }
-    vk::Image img{}; vk::DeviceMemory mem{};
-    return createTexture2D(res, res, vk::Format::eR8G8B8A8Unorm, px.data(), px.size(),
-                           vk::SamplerAddressMode::eRepeat, vk::Filter::eLinear, vk::Filter::eLinear,
-                           outView, outSampler, img, mem);
+    TextureParams params;
+    params.format = vk::Format::eR8G8B8A8Srgb;
+    params.mipmaps = true;
+    params.addressMode = vk::SamplerAddressMode::eRepeat;
+    return createTexture(res, res, px.data(), params);
+}
+
+void Engine::createDefaultTexture() {
+    const uint8_t white[4] = {255, 255, 255, 255};
+    TextureParams params;
+    params.format = vk::Format::eR8G8B8A8Srgb;
+    params.mipmaps = false; // 1x1
+    params.addressMode = vk::SamplerAddressMode::eRepeat;
+    defaultTex_ = createTexture(1, 1, white, params);
 }
 
 // ---------------------------------------------------------------------------
 // Depth
 // ---------------------------------------------------------------------------
 
-vk::Format Engine::findSupportedFormat(const std::vector<vk::Format>& candidates, vk::FormatFeatureFlags feats) {
+vk::Format Engine::findSupportedFormat(vk::PhysicalDevice physical,
+                                       const std::vector<vk::Format>& candidates,
+                                       vk::FormatFeatureFlags feats) {
     for (auto f : candidates) {
-        auto fp = ctx_.physical.getFormatProperties(f);
+        auto fp = physical.getFormatProperties(f);
         if ((fp.optimalTilingFeatures & feats) == feats) return f;
     }
     return candidates[0];
 }
 
-void Engine::createDepthResources(uint32_t w, uint32_t h, vk::Format& outFormat) {
+void Engine::createDepthResources(uint32_t w, uint32_t h) {
     depthFormat_ = findSupportedFormat(
+        ctx_.physical,
         {vk::Format::eD32Sfloat, vk::Format::eD24UnormS8Uint, vk::Format::eD32SfloatS8Uint},
         vk::FormatFeatureFlagBits::eDepthStencilAttachment);
-    outFormat = depthFormat_;
     depthW_ = w; depthH_ = h;
 
     vk::ImageCreateInfo ici{};
@@ -277,8 +230,15 @@ void Engine::createDepthResources(uint32_t w, uint32_t h, vk::Format& outFormat)
     depthView_ = ctx_.device.createImageView(vi);
 }
 
+void Engine::destroyDepthResources() {
+    if (depthView_) { ctx_.device.destroyImageView(depthView_); depthView_ = VK_NULL_HANDLE; }
+    if (depthImage_) { ctx_.device.destroyImage(depthImage_); depthImage_ = VK_NULL_HANDLE; }
+    if (depthMemory_) { ctx_.device.freeMemory(depthMemory_); depthMemory_ = VK_NULL_HANDLE; }
+    depthW_ = depthH_ = 0;
+}
+
 // ---------------------------------------------------------------------------
-// Render pass / pipeline / framebuffers
+// Render pass
 // ---------------------------------------------------------------------------
 
 void Engine::createRenderPass(vk::Format colorFormat) {
@@ -315,20 +275,15 @@ void Engine::createRenderPass(vk::Format colorFormat) {
     renderPass_ = ctx_.device.createRenderPass(rci);
 }
 
-void Engine::createGraphicsPipeline(vk::Format colorFormat, vk::Format depthFormat) {
-    auto vertBytes = readFileBytes(std::string(VKENGINE_SHADER_DIR) + "/mesh.vert.spv");
-    auto fragBytes = readFileBytes(std::string(VKENGINE_SHADER_DIR) + "/mesh.frag.spv");
-    if (vertBytes.empty() || fragBytes.empty()) {
-        std::cerr << "[engine] missing SPIR-V; build shaders first\n";
-        return;
-    }
-    // SPIR-V is a stream of 32-bit little-endian words: reinterpret the raw bytes.
-    // (Building vector<uint32_t> from char iterators would widen each byte into its
-    // own word, corrupting the module and failing pipeline creation.)
-    std::vector<uint32_t> vertCode(vertBytes.size() / sizeof(uint32_t));
-    std::memcpy(vertCode.data(), vertBytes.data(), vertCode.size() * sizeof(uint32_t));
-    std::vector<uint32_t> fragCode(fragBytes.size() / sizeof(uint32_t));
-    std::memcpy(fragCode.data(), fragBytes.data(), fragCode.size() * sizeof(uint32_t));
+// ---------------------------------------------------------------------------
+// Graphics pipeline
+// ---------------------------------------------------------------------------
+
+void Engine::createGraphicsPipeline() {
+    // loadSpirv throws on a missing/invalid module, so we can never end up
+    // binding a null pipeline later (the old code silently returned instead).
+    std::vector<uint32_t> vertCode = loadSpirv(shaderDirectory_ + "/mesh.vert.spv");
+    std::vector<uint32_t> fragCode = loadSpirv(shaderDirectory_ + "/mesh.frag.spv");
 
     vk::ShaderModuleCreateInfo smci{};
     smci.setCode(vertCode);
@@ -386,6 +341,9 @@ void Engine::createGraphicsPipeline(vk::Format colorFormat, vk::Format depthForm
     ds.setDepthTestEnable(VK_TRUE).setDepthWriteEnable(VK_TRUE)
       .setDepthCompareOp(vk::CompareOp::eLess).setStencilTestEnable(VK_FALSE);
 
+    if (!pipelineCache_)
+        pipelineCache_ = ctx_.device.createPipelineCache(vk::PipelineCacheCreateInfo{});
+
     vk::GraphicsPipelineCreateInfo gpci{};
     gpci.setStages(stages)
         .setPVertexInputState(&vi)
@@ -406,48 +364,32 @@ void Engine::createGraphicsPipeline(vk::Format colorFormat, vk::Format depthForm
     ctx_.device.destroyShaderModule(fragMod);
 }
 
-void Engine::createFramebuffers(vk::Format colorFormat) {
-    // Windowed: one framebuffer per swapchain image.
-    for (auto view : swapchainViews_) {
-        std::array<vk::ImageView, 2> attachments{view, depthView_};
-        vk::FramebufferCreateInfo fi{};
-        fi.setRenderPass(renderPass_)
-          .setAttachments(attachments)
-          .setWidth(swapchainExtent_.width)
-          .setHeight(swapchainExtent_.height)
-          .setLayers(1);
-        swapchainFbs_.push_back(ctx_.device.createFramebuffer(fi));
-    }
-}
-
 // ---------------------------------------------------------------------------
-// Swapchain (windowed) / offscreen (headless)
+// Swapchain (windowed)
 // ---------------------------------------------------------------------------
 
 void Engine::createSwapchain() {
     auto caps = ctx_.physical.getSurfaceCapabilitiesKHR(surface_, dispatch_);
     auto formats = ctx_.physical.getSurfaceFormatsKHR(surface_, dispatch_);
     auto modes = ctx_.physical.getSurfacePresentModesKHR(surface_, dispatch_);
-    if (formats.empty() || modes.empty()) {
-        std::cerr << "[engine] surface has no formats/present modes\n";
-        return;
-    }
+    if (formats.empty() || modes.empty())
+        throw std::runtime_error("surface has no formats or present modes");
 
-    // Prefer a non-sRGB format: the fragment shader already gamma-encodes, so an
-    // sRGB target would double-convert. Fall back to the first concrete format.
+    // Prefer a non-sRGB target: the shader already sRGB-encodes its linear
+    // output, so an sRGB target would double-convert. Fall back to the first
+    // concrete format the surface offers.
     swapchainFormat_ = vk::Format::eB8G8R8A8Unorm;
-    {
-        bool offered = false;
+    bool offered = false;
+    for (auto& f : formats)
+        if (f.format == swapchainFormat_) { offered = true; break; }
+    if (!offered) {
         for (auto& f : formats)
-            if (f.format == swapchainFormat_) { offered = true; break; }
-        if (!offered) {
-            for (auto& f : formats)
-                if (f.format != vk::Format::eUndefined) { swapchainFormat_ = f.format; break; }
-        }
+            if (f.format != vk::Format::eUndefined) { swapchainFormat_ = f.format; break; }
     }
 
     vk::PresentModeKHR presentMode = vk::PresentModeKHR::eFifo;
-    for (auto m : modes) if (m == vk::PresentModeKHR::eMailbox) { presentMode = m; break; }
+    for (auto m : modes)
+        if (m == vk::PresentModeKHR::eMailbox) { presentMode = m; break; }
 
     swapchainExtent_.width = caps.currentExtent.width;
     swapchainExtent_.height = caps.currentExtent.height;
@@ -459,9 +401,10 @@ void Engine::createSwapchain() {
     uint32_t minCount = std::max(2u, caps.minImageCount);
     uint32_t imgCount = caps.maxImageCount > 0 ? std::min(minCount, caps.maxImageCount) : minCount;
 
-    swapchainColorSpace_ = caps.currentTransform == vk::SurfaceTransformFlagBitsKHR::eIdentity
-                               ? vk::ColorSpaceKHR::eSrgbNonlinear
-                               : vk::ColorSpaceKHR::eSrgbNonlinear;
+    // We write sRGB-encoded values into a UNORM target, so describe the surface
+    // as sRGB-nonlinear (the previous identity/else ternary had two identical
+    // branches and was dead code).
+    swapchainColorSpace_ = vk::ColorSpaceKHR::eSrgbNonlinear;
 
     vk::SwapchainCreateInfoKHR sci{};
     sci.setSurface(surface_)
@@ -494,8 +437,42 @@ void Engine::createSwapchain() {
     }
 }
 
+void Engine::cleanupSwapchain() {
+    for (auto fb : swapchainFbs_) ctx_.device.destroyFramebuffer(fb);
+    swapchainFbs_.clear();
+    for (auto v : swapchainViews_) ctx_.device.destroyImageView(v);
+    swapchainViews_.clear();
+    swapchainImages_.clear();
+    if (swapchain_) {
+        ctx_.device.destroySwapchainKHR(swapchain_, nullptr, dispatch_);
+        swapchain_ = VK_NULL_HANDLE;
+    }
+}
+
+// Recreate the swapchain after a window resize (or an out-of-date acquire).
+// Blocks until the window has a non-zero size, then rebuilds swapchain + depth
+// + framebuffers. The render pass and pipeline are format-stable and reused.
+void Engine::recreateSwapchain() {
+    int w = 0, h = 0;
+    while ((w == 0 || h == 0) && !glfwWindowShouldClose(window_)) {
+        glfwGetFramebufferSize(window_, &w, &h);
+        if (w == 0 || h == 0) glfwWaitEvents();
+    }
+    if (w == 0 || h == 0) return; // window closed while minimized
+
+    ctx_.device.waitIdle();
+    cleanupSwapchain();
+    destroyDepthResources();
+    createSwapchain();
+    createDepthResources(swapchainExtent_.width, swapchainExtent_.height);
+    createFramebuffers();
+}
+
+// ---------------------------------------------------------------------------
+// Offscreen target (headless)
+// ---------------------------------------------------------------------------
+
 void Engine::createOffscreen() {
-    // Color target.
     vk::ImageCreateInfo ici{};
     ici.setImageType(vk::ImageType::e2D)
        .setFormat(kOffscreenFormat)
@@ -518,12 +495,24 @@ void Engine::createOffscreen() {
       .setSubresourceRange({vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1});
     offscreenColorView_ = ctx_.device.createImageView(vi);
 
-    // Host-visible readback buffer.
     size_t pixels = static_cast<size_t>(cfg_.width) * cfg_.height * 4;
     readbackBuffer_ = ctx_.createBuffer(
         pixels, vk::BufferUsageFlagBits::eTransferDst,
         vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent);
     headlessPixels_.resize(pixels);
+}
+
+void Engine::createFramebuffers() {
+    for (auto view : swapchainViews_) {
+        std::array<vk::ImageView, 2> attachments{view, depthView_};
+        vk::FramebufferCreateInfo fi{};
+        fi.setRenderPass(renderPass_)
+          .setAttachments(attachments)
+          .setWidth(swapchainExtent_.width)
+          .setHeight(swapchainExtent_.height)
+          .setLayers(1);
+        swapchainFbs_.push_back(ctx_.device.createFramebuffer(fi));
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -589,16 +578,13 @@ bool Engine::initHeadless(const EngineConfig& cfg) {
     createSceneResources();
     createDefaultTexture();
     createOffscreen();
-
-    vk::Format depthFormat;
-    createDepthResources(cfg_.width, cfg_.height, depthFormat);
+    createDepthResources(cfg_.width, cfg_.height);
     createRenderPass(kOffscreenFormat);
-    createGraphicsPipeline(kOffscreenFormat, depthFormat);
+    createGraphicsPipeline();
 
     std::array<vk::ImageView, 2> attachments{offscreenColorView_, depthView_};
     vk::FramebufferCreateInfo fi{};
-    fi.setRenderPass(renderPass_)
-      .setAttachments(attachments)
+    fi.setRenderPass(renderPass_).setAttachments(attachments)
       .setWidth(cfg_.width).setHeight(cfg_.height).setLayers(1);
     offscreenFb_ = ctx_.device.createFramebuffer(fi);
 
@@ -609,6 +595,7 @@ bool Engine::initHeadless(const EngineConfig& cfg) {
 bool Engine::initWindowed(GLFWwindow* window, const EngineConfig& cfg) {
     cfg_ = cfg;
     cfg_.headless = false;
+    window_ = window;
     camera_.setPosition(35.0f, 28.0f, 7.5f);
 
     uint32_t glfwExtCount = 0;
@@ -620,8 +607,8 @@ bool Engine::initWindowed(GLFWwindow* window, const EngineConfig& cfg) {
     ci.extraInstanceExts = exts;
     if (!ctx_.createInstance(ci)) return false;
 
-    // glfwCreateWindowSurface returns a VkResult (VK_SUCCESS). It fills a raw
-    // VkSurfaceKHR; vk::SurfaceKHR native interop is explicit, so wrap the result.
+    // glfwCreateWindowSurface fills a raw VkSurfaceKHR; vk::SurfaceKHR's native
+    // interop is explicit, so wrap the result.
     VkSurfaceKHR rawSurface = VK_NULL_HANDLE;
     if (glfwCreateWindowSurface(ctx_.instance, window, nullptr, &rawSurface) != VK_SUCCESS) {
         std::cerr << "[engine] failed to create window surface\n";
@@ -639,24 +626,32 @@ bool Engine::initWindowed(GLFWwindow* window, const EngineConfig& cfg) {
     createSceneResources();
     createDefaultTexture();
     createSwapchain();
-
-    vk::Format depthFormat;
-    createDepthResources(swapchainExtent_.width, swapchainExtent_.height, depthFormat);
+    createDepthResources(swapchainExtent_.width, swapchainExtent_.height);
     createRenderPass(swapchainFormat_);
-    createGraphicsPipeline(swapchainFormat_, depthFormat);
-    createFramebuffers(swapchainFormat_);
+    createGraphicsPipeline();
+    createFramebuffers();
 
-    // Per-image command buffers + in-flight fences/semaphores.
+    // One command pool + one command buffer per frame in flight, so resetting
+    // frame N's pool can never disturb a command buffer another in-flight frame
+    // is still executing (fixes the shared-pool race).
     maxFramesInFlight_ = std::max(2u, static_cast<uint32_t>(swapchainImages_.size()));
-    windowCmdBuffers_.resize(swapchainImages_.size());
-    vk::CommandBufferAllocateInfo cai{};
-    cai.setCommandPool(ctx_.commandPool)
-       .setLevel(vk::CommandBufferLevel::ePrimary)
-       .setCommandBufferCount(static_cast<uint32_t>(swapchainImages_.size()));
-    windowCmdBuffers_ = ctx_.device.allocateCommandBuffers(cai);
+    frameCommandPools_.resize(maxFramesInFlight_);
+    frameCommandBuffers_.resize(maxFramesInFlight_);
+    for (uint32_t i = 0; i < maxFramesInFlight_; ++i) {
+        vk::CommandPoolCreateInfo pci{};
+        pci.setQueueFamilyIndex(ctx_.graphicsFamily)
+           .setFlags(vk::CommandPoolCreateFlagBits::eResetCommandBuffer);
+        frameCommandPools_[i] = ctx_.device.createCommandPool(pci);
+        vk::CommandBufferAllocateInfo cai{};
+        cai.setCommandPool(frameCommandPools_[i])
+           .setLevel(vk::CommandBufferLevel::ePrimary)
+           .setCommandBufferCount(1);
+        frameCommandBuffers_[i] = ctx_.device.allocateCommandBuffers(cai)[0];
+    }
 
     inFlightFences_.resize(maxFramesInFlight_);
-    for (auto& f : inFlightFences_) f = ctx_.device.createFence(vk::FenceCreateInfo{vk::FenceCreateFlagBits::eSignaled});
+    for (auto& f : inFlightFences_)
+        f = ctx_.device.createFence(vk::FenceCreateInfo{vk::FenceCreateFlagBits::eSignaled});
     imageAvailableSemaphore_ = ctx_.device.createSemaphore(vk::SemaphoreCreateInfo{});
     presentSemaphore_ = ctx_.device.createSemaphore(vk::SemaphoreCreateInfo{});
 
@@ -671,15 +666,16 @@ void Engine::shutdown() {
     if (!ctx_.device) return;
     ctx_.device.waitIdle();
 
+    // Meshes first (they own buffers and reference descriptor sets).
     for (auto& m : meshes_) m->destroy();
     meshes_.clear();
 
-    if (pipeline_) ctx_.device.destroyPipeline(pipeline_);
-    if (renderPass_) ctx_.device.destroyRenderPass(renderPass_);
-    if (pipelineLayout_) ctx_.device.destroyPipelineLayout(pipelineLayout_);
-    if (sceneSetLayout_) ctx_.device.destroyDescriptorSetLayout(sceneSetLayout_);
-    if (objectSetLayout_) ctx_.device.destroyDescriptorSetLayout(objectSetLayout_);
-    if (descriptorPool_) ctx_.device.destroyDescriptorPool(descriptorPool_);
+    // Free every descriptor set (scene + per-mesh) via the pool.
+    if (descriptorPool_) { ctx_.device.destroyDescriptorPool(descriptorPool_); descriptorPool_ = VK_NULL_HANDLE; }
+
+    // Textures (image / view / sampler) — only after descriptor sets are gone.
+    textures_.clear();
+    defaultTex_ = nullptr; // was owned by textures_
 
     if (sceneUBO_) {
         vk::DeviceMemory m = ctx_.getBufferMemory(sceneUBO_);
@@ -688,48 +684,53 @@ void Engine::shutdown() {
         ctx_.device.freeMemory(m);
     }
 
-    if (defaultTexView_) ctx_.device.destroyImageView(defaultTexView_);
-    if (defaultTexImage_) ctx_.device.destroyImage(defaultTexImage_);
-    if (defaultTexMem_) ctx_.device.freeMemory(defaultTexMem_);
-    if (defaultSampler_) ctx_.device.destroySampler(defaultSampler_);
+    if (pipeline_) { ctx_.device.destroyPipeline(pipeline_); pipeline_ = VK_NULL_HANDLE; }
+    if (pipelineCache_) { ctx_.device.destroyPipelineCache(pipelineCache_); pipelineCache_ = VK_NULL_HANDLE; }
+    if (renderPass_) { ctx_.device.destroyRenderPass(renderPass_); renderPass_ = VK_NULL_HANDLE; }
+    if (pipelineLayout_) { ctx_.device.destroyPipelineLayout(pipelineLayout_); pipelineLayout_ = VK_NULL_HANDLE; }
+    if (sceneSetLayout_) { ctx_.device.destroyDescriptorSetLayout(sceneSetLayout_); sceneSetLayout_ = VK_NULL_HANDLE; }
+    if (objectSetLayout_) { ctx_.device.destroyDescriptorSetLayout(objectSetLayout_); objectSetLayout_ = VK_NULL_HANDLE; }
 
-    if (depthView_) ctx_.device.destroyImageView(depthView_);
-    if (depthImage_) ctx_.device.destroyImage(depthImage_);
-    if (depthMemory_) ctx_.device.freeMemory(depthMemory_);
+    destroyDepthResources();
 
-    if (offscreenFb_) ctx_.device.destroyFramebuffer(offscreenFb_);
-    if (offscreenColorView_) ctx_.device.destroyImageView(offscreenColorView_);
-    if (offscreenColor_) ctx_.device.destroyImage(offscreenColor_);
-    if (offscreenColorMem_) ctx_.device.freeMemory(offscreenColorMem_);
+    if (offscreenFb_) { ctx_.device.destroyFramebuffer(offscreenFb_); offscreenFb_ = VK_NULL_HANDLE; }
+    if (offscreenColorView_) { ctx_.device.destroyImageView(offscreenColorView_); offscreenColorView_ = VK_NULL_HANDLE; }
+    if (offscreenColor_) { ctx_.device.destroyImage(offscreenColor_); offscreenColor_ = VK_NULL_HANDLE; }
+    if (offscreenColorMem_) { ctx_.device.freeMemory(offscreenColorMem_); offscreenColorMem_ = VK_NULL_HANDLE; }
     if (readbackBuffer_) {
         vk::DeviceMemory m = ctx_.getBufferMemory(readbackBuffer_);
         ctx_.destroyBuffer(readbackBuffer_);
         if (m) ctx_.device.freeMemory(m);
     }
 
-    for (auto fb : swapchainFbs_) ctx_.device.destroyFramebuffer(fb);
-    for (auto v : swapchainViews_) ctx_.device.destroyImageView(v);
-    for (auto f : inFlightFences_) ctx_.device.destroyFence(f);
-    if (imageAvailableSemaphore_) ctx_.device.destroySemaphore(imageAvailableSemaphore_);
-    if (presentSemaphore_) ctx_.device.destroySemaphore(presentSemaphore_);
-    if (swapchain_) ctx_.device.destroySwapchainKHR(swapchain_, nullptr, dispatch_);
+    cleanupSwapchain();
 
-    if (surface_) ctx_.instance.destroySurfaceKHR(surface_, nullptr, dispatch_);
+    for (auto p : frameCommandPools_) ctx_.device.destroyCommandPool(p);
+    frameCommandPools_.clear();
+    frameCommandBuffers_.clear();
+
+    for (auto& f : inFlightFences_) ctx_.device.destroyFence(f);
+    inFlightFences_.clear();
+    if (imageAvailableSemaphore_) { ctx_.device.destroySemaphore(imageAvailableSemaphore_); imageAvailableSemaphore_ = VK_NULL_HANDLE; }
+    if (presentSemaphore_) { ctx_.device.destroySemaphore(presentSemaphore_); presentSemaphore_ = VK_NULL_HANDLE; }
+
+    if (surface_) { ctx_.instance.destroySurfaceKHR(surface_, nullptr, dispatch_); surface_ = VK_NULL_HANDLE; }
 }
 
 // ---------------------------------------------------------------------------
-// Scene / render
+// Scene
 // ---------------------------------------------------------------------------
 
 Mesh* Engine::addMesh(const std::vector<Vertex>& verts, const std::vector<uint32_t>& indices,
-                      vk::ImageView texView, vk::Sampler texSampler) {
+                      Texture* texture) {
+    Texture* tex = texture ? texture : defaultTex_;
     auto mesh = std::make_unique<Mesh>();
     MeshInitInfo mi{};
     mi.ctx = &ctx_;
     mi.descriptorPool = descriptorPool_;
     mi.objectSetLayout = objectSetLayout_;
-    mi.textureView = texView;
-    mi.sampler = texSampler;
+    mi.textureView = tex ? tex->view() : vk::ImageView{};
+    mi.sampler = tex ? tex->sampler() : vk::Sampler{};
     if (!mesh->init(mi, verts, indices)) {
         std::cerr << "[engine] mesh init failed\n";
         return nullptr;
@@ -743,6 +744,10 @@ void Engine::setLight(glm::vec3 dirTowardLight, glm::vec3 color, glm::vec3 ambie
     lightColor_ = color;
     ambient_ = ambient;
 }
+
+// ---------------------------------------------------------------------------
+// Render
+// ---------------------------------------------------------------------------
 
 void Engine::renderHeadlessFrame() {
     updateSceneUBO();
@@ -765,7 +770,8 @@ void Engine::renderHeadlessFrame() {
 
     cmd.endRenderPass();
 
-    // Make the color target readable, then copy it into the readback buffer.
+    // The color target's final layout is already TransferSrcOptimal; this
+    // access barrier makes its contents readable by the transfer below.
     vk::ImageMemoryBarrier barrier{};
     barrier.setOldLayout(vk::ImageLayout::eTransferSrcOptimal)
            .setNewLayout(vk::ImageLayout::eTransferSrcOptimal)
@@ -801,16 +807,36 @@ void Engine::readbackOffscreen() {
 }
 
 void Engine::renderWindowedFrame() {
-    uint32_t fenceIdx = currentFrame_;
-    (void)ctx_.device.waitForFences(inFlightFences_[fenceIdx], VK_TRUE, UINT64_MAX);
+    if (framebufferResized_) {
+        recreateSwapchain();
+        framebufferResized_ = false;
+    }
+    if (!swapchain_) return; // window closed during a recreation
+
+    const uint32_t fenceIdx = currentFrame_;
+    if (ctx_.device.waitForFences(inFlightFences_[fenceIdx], VK_TRUE, UINT64_MAX) != vk::Result::eSuccess)
+        throw std::runtime_error("renderWindowedFrame: fence wait failed");
     ctx_.device.resetFences(inFlightFences_[fenceIdx]);
 
     auto acquire = ctx_.device.acquireNextImageKHR(swapchain_, UINT64_MAX, imageAvailableSemaphore_,
                                                    vk::Fence{}, dispatch_);
-    uint32_t imageIndex = acquire.value;
+    // Out-of-date / surface-lost (resize, occlusion): rebuild and skip this frame.
+    if (acquire.result != vk::Result::eSuccess && acquire.result != vk::Result::eSuboptimalKHR) {
+        recreateSwapchain();
+        framebufferResized_ = false;
+        return;
+    }
+    const uint32_t imageIndex = acquire.value;
+    if (imageIndex >= swapchainFbs_.size()) {
+        recreateSwapchain();
+        framebufferResized_ = false;
+        return;
+    }
 
-    vk::CommandBuffer cmd = windowCmdBuffers_[imageIndex];
-    ctx_.device.resetCommandPool(ctx_.commandPool, vk::CommandPoolResetFlagBits::eReleaseResources);
+    // Use this frame-in-flight's own pool/buffer; resetting it can only affect
+    // this frame's previous command buffer, which the fence wait above proved idle.
+    vk::CommandBuffer cmd = frameCommandBuffers_[fenceIdx];
+    ctx_.device.resetCommandPool(frameCommandPools_[fenceIdx], vk::CommandPoolResetFlagBits::eReleaseResources);
     recordCommandBuffer(cmd, swapchainFbs_[imageIndex], swapchainExtent_);
 
     updateSceneUBO();

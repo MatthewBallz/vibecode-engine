@@ -56,6 +56,13 @@ public:
                            float radius, uint32_t sectors, uint32_t stacks);
     static void makePlane(std::vector<Vertex>& verts, std::vector<uint32_t>& idx,
                           float size, uint32_t subdiv);
+    // Axis-aligned quad in the XY plane facing +Z. Top vertices map to v=0 so an
+    // image uploaded top-row-first (stb order) appears upright, not mirrored.
+    static void makeQuad(std::vector<Vertex>& verts, std::vector<uint32_t>& idx,
+                         float width, float height);
+    // Append an axis-aligned box (center + full size) with per-face normals/UVs.
+    static void appendBox(std::vector<Vertex>& verts, std::vector<uint32_t>& idx,
+                          glm::vec3 center, glm::vec3 size);
 
 private:
     void uploadUniforms();

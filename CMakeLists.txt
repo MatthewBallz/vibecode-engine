@@ -89,8 +89,10 @@ add_library(vkengine STATIC
     src/Mesh.cpp
     src/Engine.cpp)
 
-target_include_directories(vkengine PUBLIC
-    ${CMAKE_CURRENT_SOURCE_DIR}/src
+# First-party sources warn normally; vendored headers are SYSTEM so their own
+# diagnostics (e.g. Clang -Wdeprecated-copy from Vulkan-HPP) stay out of the build.
+target_include_directories(vkengine PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_include_directories(vkengine SYSTEM PUBLIC
     ${VK_HEADERS_DIR}
     ${GLM_INCLUDE_DIR}
     ${STB_DIR})

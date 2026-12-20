@@ -70,7 +70,8 @@ int main(int argc, char** argv) {
     uint32_t width = 2560, height = 1440, frames = 1;
     double animDeg = 0.0; // headless: orbit the camera this many degrees per frame
     bool headless = false;
-    bool closeUp = false;
+    enum class View { Gallery, Pair, Bird, Astronaut };
+    View view = View::Gallery;
     bool fullscreen = false;
     bool smokeTest = false; // windowed: render, resize, render, exit (self-check)
 
@@ -85,7 +86,9 @@ int main(int argc, char** argv) {
         else if (a == "--photo")      { if (auto v = next()) photoArg = v; }
         else if (a == "--shader-dir") { if (auto v = next()) shaderDir = v; }
         else if (a == "--animate")    { if (auto v = next()) animDeg = std::strtod(v, nullptr); }
-        else if (a == "--close-up")   closeUp = true;
+        else if (a == "--close-up")   view = View::Pair;
+        else if (a == "--bird")       view = View::Bird;
+        else if (a == "--astronaut")  view = View::Astronaut;
         else if (a == "--fullscreen") fullscreen = true;
         else if (a == "--smoke-test") smokeTest = true;
     }
@@ -100,8 +103,12 @@ int main(int argc, char** argv) {
 
     auto setupScene = [&] {
         vkeng::buildDemoScene(engine, resolvePhotoPath(photoArg));
-        if (closeUp)
+        if (view == View::Pair)
             engine.camera() = vkeng::Camera({-.04f, 1.735f, .2f}, 5.2f, 90.f, -6.5f, 14.f);
+        else if (view == View::Bird)
+            engine.camera() = vkeng::Camera({-1.83f, .88f, -.41f}, 2.45f, 99.f, 6.f, 26.f);
+        else if (view == View::Astronaut)
+            engine.camera() = vkeng::Camera({1.83f, .95f, -.41f}, 2.8f, 97.f, 5.f, 25.f);
     };
 
     if (headless) {

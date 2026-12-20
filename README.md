@@ -7,17 +7,23 @@ windowed (GLFW) and a headless offscreen path.
 
 ![Rendered demo scene](render.png)
 
-*Cobalt and Ember in the Vulkan gallery, with the original framed reference and material samples.*
+*Cobalt and Ember in the Vulkan gallery, with the original framed reference, Matchpoint and Orbit.*
 
 ## Character models
 
-The two static figures in `assets/models/` use linearized vertex paint, baked ambient
+The four static figures in `assets/models/` use linearized vertex paint, baked ambient
 occlusion and a soft cel shader. Cobalt has 172,168 triangles and Ember has 188,592.
+
 The two bare-chested athletes share a platform. Cobalt leans forward and
 looks up to his left while Ember rests his right hand on Cobalt's shoulder.
 Both meshes have a fixed pose without skeletons or animations. Pass
 `--close-up` for a waist-up view in either windowed or headless mode. Drag with the left
 mouse button to orbit. Use the wheel to inspect faces and outfit details.
+
+The side plinths hold Matchpoint, a tennis-ball bird with individual felt
+fibres (190,552 triangles), and Orbit, an astronaut bust (238,078 triangles).
+Launch the demo with `--bird` or `--astronaut` to orbit either model.
+These views also work with `--headless --out portrait.png`.
 
 The demo reads binary little-endian PLY files with exactly these vertex properties
 in order: six floats (x, y, z, nx, ny, nz), then three sRGB bytes (red, green,
@@ -66,7 +72,7 @@ vkengine/
 ├── CMakeLists.txt          # engine library + demo app, presets-driven
 ├── CMakePresets.json       # GCC/Clang (Ninja) + MSVC (VS2022), Debug/Release
 ├── shaders/                # mesh.vert / mesh.frag  ->  SPIR-V at build time
-├── assets/models/          # static Cobalt and Ember meshes
+├── assets/models/          # four static gallery meshes
 ├── assets/textures/        # andrey.png (the framed photograph)
 ├── src/                    # ---- engine library (target: vkengine) ----
 │   ├── VulkanContext.{h,cpp}  # instance, device, queues, memory, buffers

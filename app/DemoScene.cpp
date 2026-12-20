@@ -51,6 +51,23 @@ struct Stage {
             vertices.push_back({p, normal, {}, color});
         indices.insert(indices.end(), {i, i + 1, i + 2, i, i + 2, i + 3});
     }
+    void contactShadow(V center, float rx, float rz) {
+        constexpr uint32_t steps = 32;
+        for (uint32_t j = 0; j <= steps; ++j) {
+            for (uint32_t i = 0; i <= steps; ++i) {
+                float x = .98f * (float(i) / steps - .5f);
+                float z = .98f * (float(j) / steps - .5f);
+                float shade = 1.f - .96f * std::exp(-x*x/(rx*rx) - z*z/(rz*rz));
+                auto k = static_cast<uint32_t>(vertices.size());
+                vertices.push_back({center + V(x,0,z), V(0,1,0), {}, V(.021f,.033f,.06f) * shade});
+                if (i && j) {
+                    auto a = k - steps - 2;
+                    indices.insert(indices.end(), {a, k-1, k, a, k, a+1});
+                }
+            }
+        }
+    }
+
     // Carry the foot contact shading in the platform's vertex colors.
     void top() {
         for (int i = 0; i < 120; ++i) {
@@ -165,13 +182,15 @@ void buildDemoScene(Engine &engine, const std::string &photoPath) {
         V a(x, 1.5f, -1.32f), b(.143f, 0, 0), c(.316f, .52f, 0);
         stage.strip(a, a + b, a + b + c, a + c, V(0, 0, 1), blue * (1.f - .238f * k));
     }
-    // Gallery plinths for the original material samples.
+    // Plinths for the astronaut and the tennis bird.
     for (float side : {-1.f, 1.f}) {
         V c = side < 0 ? blue : orange;
-        stage.box({side * 1.83f, .21f, -.41f}, {.74f, .42f, .74f}, {.021f, .033f, .06f});
-        stage.box({side * 1.83f, .375f, -.41f}, {.746f, .013f, .746f}, c);
+        stage.box({side * 1.83f, .21f, -.41f}, {.98f, .42f, .98f}, {.021f, .033f, .06f});
+        stage.contactShadow({side * 1.83f, .421f, -.41f}, side < 0 ? .25f : .38f,
+                            side < 0 ? .25f : .29f);
+        stage.box({side * 1.83f, .375f, -.41f}, {.986f, .013f, .986f}, c);
         for (int i = 0; i < 3; i++)
-            stage.box({side * 1.83f - .08f + .08f * i, .19f, -.032f}, {.042f, .084f, .008f}, c);
+            stage.box({side * 1.83f - .08f + .08f * i, .19f, .084f}, {.042f, .084f, .008f}, c);
     }
     auto *exhibit = engine.addMesh(stage.vertices, stage.indices, engine.defaultTexture());
     if (!exhibit)
@@ -198,24 +217,8 @@ void buildDemoScene(Engine &engine, const std::string &photoPath) {
     ground->setColor(glm::vec4(.068f, .085f, .128f, 1.f));
     ground->setMaterial(8.0f, 0.004f);
 
-    // The original material samples flank the two characters.
-    std::vector<Vertex> cv;
-    std::vector<uint32_t> ci;
-    Mesh::makeCube(cv, ci, .56f);
-    Mesh *cube = engine.addMesh(cv, ci, engine.defaultTexture());
-    cube->setColor(glm::vec4(0.85f, 0.28f, 0.22f, 1.0f));
-    cube->setMaterial(48.0f, 0.6f);
-    cube->setModel(glm::translate(glm::mat4(1.0f), glm::vec3(-1.83f, .70f, -.41f)) *
-                   glm::rotate(glm::mat4(1), .29f, V(0, 1, 0)));
-
-    // Sphere beside it.
-    std::vector<Vertex> sv;
-    std::vector<uint32_t> si;
-    Mesh::makeSphere(sv, si, .318f, 48, 32);
-    Mesh *sphere = engine.addMesh(sv, si, engine.defaultTexture());
-    sphere->setColor(glm::vec4(0.22f, 0.55f, 0.92f, 1.0f));
-    sphere->setMaterial(64.0f, 0.85f);
-    sphere->setModel(glm::translate(glm::mat4(1.0f), glm::vec3(1.83f, .738f, -.41f)));
+    addCharacter(engine, dir / "orbit.ply", {1.83f, .42f, -.41f}, .313f, -10.f);
+    addCharacter(engine, dir / "matchpoint.ply", {-1.83f, .42f, -.41f}, .308f, 28.f);
 
     // Preserve the full reference print at its original aspect ratio.
     TextureParams pp;
@@ -229,7 +232,7 @@ void buildDemoScene(Engine &engine, const std::string &photoPath) {
         const float thickness = .045f;
         const float depth = 0.12f;
 
-        glm::mat4 model = glm::translate(glm::mat4(1.0f), glm::vec3(2.414f, 1.735f, -1.32f));
+        glm::mat4 model = glm::translate(glm::mat4(1.0f), glm::vec3(2.414f, 2.084f, -1.32f));
 
         // The image itself.
         std::vector<Vertex> qv;

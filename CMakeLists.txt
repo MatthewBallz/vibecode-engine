@@ -115,7 +115,8 @@ vkengine_set_warnings(vkengine)
 # ---- Demo application ------------------------------------------------------
 add_executable(vkengine_demo
     app/main.cpp
-    app/DemoScene.cpp)
+    app/DemoScene.cpp
+    app/Character.cpp)
 
 target_link_libraries(vkengine_demo PRIVATE vkengine)
 target_compile_definitions(vkengine_demo PRIVATE

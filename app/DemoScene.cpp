@@ -2,6 +2,7 @@
 #include "Engine.h"
 #include "Mesh.h"
 #include "Texture.h"
+#include "Character.h"
 #include <glm/gtc/matrix_transform.hpp>
 #include <cstdint>
 #include <iostream>
@@ -85,6 +86,66 @@ void buildDemoScene(Engine& engine, const std::string& photoPath) {
     } else {
         std::cerr << "[demo] photo not loaded from '" << photoPath
                   << "'; building the scene without the framed picture\n";
+    }
+
+    // ---- Two stylized characters from the photograph, standing in the scene ----
+    {
+        // Character A (left in the photo): lean build, dark messy hair.
+        CharParams A;
+        A.skin = glm::vec3(0.93f, 0.76f, 0.62f);
+        A.hair = glm::vec3(0.10f, 0.11f, 0.16f); // dark blue-black
+        A.pants = glm::vec3(0.16f, 0.17f, 0.21f);
+        A.eyeColor = glm::vec3(0.32f, 0.45f, 0.75f); // blue eyes
+        A.height = 1.88f;
+        A.build = 0.35f;
+        A.hairStyle = kHairMessy;
+        A.pos = glm::vec3(-0.60f, 0.0f, 0.90f);
+        A.yawDeg = 64.0f;
+
+        // Character B (right in the photo): bulky build, spiky blond hair.
+        CharParams B;
+        B.skin = glm::vec3(0.95f, 0.78f, 0.63f);
+        B.hair = glm::vec3(0.93f, 0.66f, 0.22f); // bright orange-blond
+        B.pants = glm::vec3(0.15f, 0.16f, 0.20f);
+        B.eyeColor = glm::vec3(0.20f, 0.16f, 0.12f); // dark eyes
+        B.height = 1.84f;
+        B.build = 0.95f;
+        B.hairStyle = kHairSpiky;
+        B.pos = glm::vec3(0.60f, 0.0f, 0.90f);
+        B.yawDeg = 59.0f;
+
+        const CharParams* chars[2] = {&A, &B};
+        for (const CharParams* c : chars) {
+            const glm::mat4 model = charModel(*c);
+
+            std::vector<Vertex> sv; std::vector<uint32_t> si;
+            buildCharSkin(*c, sv, si);
+            Mesh* skin = engine.addMesh(sv, si, engine.defaultTexture());
+            skin->setColor(glm::vec4(c->skin, 1.0f));
+            skin->setMaterial(12.0f, 0.18f);
+            skin->setModel(model);
+
+            std::vector<Vertex> hv; std::vector<uint32_t> hi;
+            buildCharHair(*c, hv, hi);
+            Mesh* hair = engine.addMesh(hv, hi, engine.defaultTexture());
+            hair->setColor(glm::vec4(c->hair, 1.0f));
+            hair->setMaterial(40.0f, 0.5f);
+            hair->setModel(model);
+
+            std::vector<Vertex> pv; std::vector<uint32_t> pi;
+            buildCharPants(*c, pv, pi);
+            Mesh* pants = engine.addMesh(pv, pi, engine.defaultTexture());
+            pants->setColor(glm::vec4(c->pants, 1.0f));
+            pants->setMaterial(6.0f, 0.05f);
+            pants->setModel(model);
+
+            std::vector<Vertex> fv; std::vector<uint32_t> fi;
+            buildCharFace(*c, fv, fi);
+            Mesh* face = engine.addMesh(fv, fi, engine.defaultTexture());
+            face->setColor(glm::vec4(c->eyeColor, 1.0f));
+            face->setMaterial(80.0f, 0.7f); // eyes: glossy
+            face->setModel(model);
+        }
     }
 
     engine.setLight(glm::vec3(0.45f, 0.9f, 0.4f),

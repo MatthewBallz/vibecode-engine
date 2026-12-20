@@ -1,0 +1,147 @@
+#include "Engine.h"
+#include "DemoScene.h"
+#include <GLFW/glfw3.h>
+#include <cstdint>
+#include <cstdlib>
+#include <fstream>
+#include <iostream>
+#include <string>
+#include <vector>
+
+// Exactly one TU defines the stb_image_write implementation (for PNG output).
+#define STB_IMAGE_WRITE_IMPLEMENTATION
+#include "stb_image_write.h"
+
+namespace {
+
+bool fileExists(const std::string& path) {
+    std::ifstream f(path);
+    return f.good();
+}
+
+// Resolve the photograph path. An explicit --photo wins; otherwise the
+// build-time asset dir is tried, then the CWD-relative path. Because the image
+// is read from disk at startup, replacing the file and re-running picks up the
+// change with no recompilation.
+std::string resolvePhotoPath(const std::string& cliArg) {
+    if (!cliArg.empty()) return cliArg;
+    const std::string baked = std::string(VKENGINE_ASSET_DIR) + "/textures/andrey.png";
+    if (fileExists(baked)) return baked;
+    const char* rel = "assets/textures/andrey.png";
+    if (fileExists(rel)) return rel;
+    return baked; // missing -> DemoScene warns and skips the picture
+}
+
+void writePPM(const std::string& path, uint32_t w, uint32_t h, const std::vector<uint8_t>& bgra) {
+    std::ofstream f(path, std::ios::binary);
+    if (!f) { std::cerr << "[demo] cannot write " << path << "\n"; return; }
+    f << "P6\n" << w << " " << h << "\n255\n";
+    for (size_t i = 0; i < bgra.size(); i += 4) {
+        f.put(static_cast<char>(bgra[i + 2])); // R
+        f.put(static_cast<char>(bgra[i + 1])); // G
+        f.put(static_cast<char>(bgra[i + 0])); // B
+    }
+}
+
+// headlessPixels_ are BGRA (the offscreen target is B8G8R8A8). Emit PNG (via
+// stb, RGBA) or PPM depending on the output extension.
+void writeImage(const std::string& path, uint32_t w, uint32_t h, const std::vector<uint8_t>& bgra) {
+    const bool ppm = path.size() >= 4 && path.compare(path.size() - 4, 4, ".ppm") == 0;
+    if (ppm) { writePPM(path, w, h, bgra); return; }
+
+    std::vector<uint8_t> rgba(bgra.size());
+    for (size_t i = 0; i < bgra.size(); i += 4) {
+        rgba[i + 0] = bgra[i + 2];
+        rgba[i + 1] = bgra[i + 1];
+        rgba[i + 2] = bgra[i + 0];
+        rgba[i + 3] = bgra[i + 3];
+    }
+    if (!stbi_write_png(path.c_str(), static_cast<int>(w), static_cast<int>(h), 4,
+                        rgba.data(), static_cast<int>(w) * 4))
+        std::cerr << "[demo] stb_image_write failed for " << path << "\n";
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    std::string outPath = "frame.png";
+    std::string photoArg;
+    std::string shaderDir;
+    uint32_t width = 1280, height = 720, frames = 1;
+    bool headless = false;
+
+    for (int i = 1; i < argc; i++) {
+        const std::string a = argv[i];
+        auto next = [&]() -> const char* { return (i + 1 < argc) ? argv[++i] : nullptr; };
+        if (a == "--headless")          headless = true;
+        else if (a == "--out")        { if (auto v = next()) outPath = v; }
+        else if (a == "--width")      { if (auto v = next()) width = static_cast<uint32_t>(std::strtoul(v, nullptr, 10)); }
+        else if (a == "--height")     { if (auto v = next()) height = static_cast<uint32_t>(std::strtoul(v, nullptr, 10)); }
+        else if (a == "--frames")     { if (auto v = next()) frames = static_cast<uint32_t>(std::strtoul(v, nullptr, 10)); }
+        else if (a == "--photo")      { if (auto v = next()) photoArg = v; }
+        else if (a == "--shader-dir") { if (auto v = next()) shaderDir = v; }
+    }
+    if (frames == 0) frames = 1;
+
+    vkeng::Engine engine;
+    if (!shaderDir.empty()) engine.setShaderDirectory(shaderDir);
+
+    vkeng::EngineConfig cfg;
+    cfg.width = width;
+    cfg.height = height;
+
+    if (headless) {
+        if (!engine.initHeadless(cfg)) return 1;
+        vkeng::buildDemoScene(engine, resolvePhotoPath(photoArg));
+        for (uint32_t f = 0; f < frames; f++) engine.renderHeadlessFrame();
+        writeImage(outPath, width, height, engine.headlessPixels());
+        std::cout << "[demo] wrote " << outPath << " (" << width << "x" << height << ")\n";
+        return 0;
+    }
+
+    // ---- windowed ----
+    if (!glfwInit()) { std::cerr << "[demo] glfwInit failed\n"; return 1; }
+    glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
+    GLFWwindow* window = glfwCreateWindow(static_cast<int>(width), static_cast<int>(height),
+                                          "vkengine", nullptr, nullptr);
+    if (!window) { std::cerr << "[demo] window creation failed\n"; glfwTerminate(); return 1; }
+    glfwSetWindowUserPointer(window, &engine);
+    glfwSetFramebufferSizeCallback(window, [](GLFWwindow* w, int, int) {
+        if (auto* e = static_cast<vkeng::Engine*>(glfwGetWindowUserPointer(w)))
+            e->onFramebufferResize();
+    });
+
+    if (!engine.initWindowed(window, cfg)) {
+        glfwDestroyWindow(window); glfwTerminate(); return 1;
+    }
+    vkeng::buildDemoScene(engine, resolvePhotoPath(photoArg));
+
+    glfwSetKeyCallback(window, [](GLFWwindow* w, int key, int, int action, int) {
+        if (key == GLFW_KEY_ESCAPE && action == GLFW_PRESS) glfwSetWindowShouldClose(w, GLFW_TRUE);
+    });
+    glfwSetCursorPosCallback(window, [](GLFWwindow* w, double x, double y) {
+        static double lx = 0, ly = 0;
+        static bool first = true;
+        auto* e = static_cast<vkeng::Engine*>(glfwGetWindowUserPointer(w));
+        if (!e) return;
+        if (first) { lx = x; ly = y; first = false; }
+        if (glfwGetMouseButton(w, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS)
+            e->camera().orbit(static_cast<float>(x - lx) * 0.25f,
+                              static_cast<float>(y - ly) * 0.25f);
+        lx = x; ly = y;
+    });
+    glfwSetScrollCallback(window, [](GLFWwindow* w, double, double y) {
+        if (auto* e = static_cast<vkeng::Engine*>(glfwGetWindowUserPointer(w)))
+            e->camera().zoom(static_cast<float>(y) * 0.1f);
+    });
+
+    while (!glfwWindowShouldClose(window)) {
+        glfwPollEvents();
+        engine.renderWindowedFrame();
+    }
+
+    engine.shutdown();
+    glfwDestroyWindow(window);
+    glfwTerminate();
+    return 0;
+}

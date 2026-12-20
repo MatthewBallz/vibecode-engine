@@ -68,7 +68,9 @@ int main(int argc, char** argv) {
     std::string photoArg;
     std::string shaderDir;
     uint32_t width = 1280, height = 720, frames = 1;
+    double animDeg = 0.0; // headless: orbit the camera this many degrees per frame
     bool headless = false;
+    bool smokeTest = false; // windowed: render, resize, render, exit (self-check)
 
     for (int i = 1; i < argc; i++) {
         const std::string a = argv[i];
@@ -80,6 +82,8 @@ int main(int argc, char** argv) {
         else if (a == "--frames")     { if (auto v = next()) frames = static_cast<uint32_t>(std::strtoul(v, nullptr, 10)); }
         else if (a == "--photo")      { if (auto v = next()) photoArg = v; }
         else if (a == "--shader-dir") { if (auto v = next()) shaderDir = v; }
+        else if (a == "--animate")    { if (auto v = next()) animDeg = std::strtod(v, nullptr); }
+        else if (a == "--smoke-test") smokeTest = true;
     }
     if (frames == 0) frames = 1;
 
@@ -93,9 +97,14 @@ int main(int argc, char** argv) {
     if (headless) {
         if (!engine.initHeadless(cfg)) return 1;
         vkeng::buildDemoScene(engine, resolvePhotoPath(photoArg));
-        for (uint32_t f = 0; f < frames; f++) engine.renderHeadlessFrame();
-        writeImage(outPath, width, height, engine.headlessPixels());
-        std::cout << "[demo] wrote " << outPath << " (" << width << "x" << height << ")\n";
+        for (uint32_t f = 0; f < frames; f++) {
+            if (f > 0 && animDeg != 0.0)
+                engine.camera().orbit(static_cast<float>(animDeg), 0.0f);
+            engine.renderHeadlessFrame();
+            writeImage(outPath, width, height, engine.headlessPixels());
+        }
+        std::cout << "[demo] wrote " << outPath << " (" << width << "x" << height
+                  << ", " << frames << " frame(s))\n";
         return 0;
     }
 
@@ -134,6 +143,27 @@ int main(int argc, char** argv) {
         if (auto* e = static_cast<vkeng::Engine*>(glfwGetWindowUserPointer(w)))
             e->camera().zoom(static_cast<float>(y) * 0.1f);
     });
+
+    if (smokeTest) {
+        // Automated windowed verification: render a few frames, resize the
+        // window (exercising swapchain/depth recreation), render again, exit 0.
+        int w0 = 0, h0 = 0;
+        glfwGetWindowSize(window, &w0, &h0);
+        for (int i = 0; i < 8; i++) { glfwPollEvents(); engine.renderWindowedFrame(); }
+
+        glfwSetWindowSize(window, static_cast<int>(width * 1.5f), static_cast<int>(height * 1.5f));
+        for (int i = 0; i < 4; i++) glfwPollEvents(); // let the resize + callback land
+        int w1 = 0, h1 = 0;
+        glfwGetWindowSize(window, &w1, &h1);
+        for (int i = 0; i < 8; i++) { glfwPollEvents(); engine.renderWindowedFrame(); }
+
+        std::cout << "[demo] windowed smoke test OK (window " << w0 << "x" << h0
+                  << " -> " << w1 << "x" << h1 << ")\n";
+        engine.shutdown();
+        glfwDestroyWindow(window);
+        glfwTerminate();
+        return 0;
+    }
 
     while (!glfwWindowShouldClose(window)) {
         glfwPollEvents();

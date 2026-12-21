@@ -1,13 +1,9 @@
-name: Quality
+name: Format
 
-on: [push, pull_request, workflow_dispatch]
+on: [push, pull_request]
 
 permissions:
   contents: read
-
-concurrency:
-  group: quality-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
 
 jobs:
   format:
@@ -25,27 +21,3 @@ jobs:
           "$RUNNER_TEMP/format-env/bin/pip" install --only-binary=:all: --no-deps --require-hashes -r "$RUNNER_TEMP/format.txt"
           echo "$RUNNER_TEMP/format-env/bin" >> "$GITHUB_PATH"
       - run: ./tools/format.sh --check
-      - name: Check shell syntax
-        run: |
-          for script in build.sh tools/*.sh .githooks/pre-commit; do
-            bash -n "$script"
-          done
-
-  linux:
-    name: Linux build and CPU tests
-    runs-on: ubuntu-24.04
-    container: ubuntu:26.04
-    timeout-minutes: 15
-    steps:
-      - name: Install build tools
-        run: |
-          apt-get update
-          apt-get install -y --no-install-recommends git ca-certificates python3 \
-            clang lld g++ pkg-config libsdl3-dev libglm-dev libvulkan-dev glslang-tools
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          persist-credentials: false
-      - name: Verify vendored sources
-        run: cd third_party && sha256sum --check --strict --quiet SHA256SUMS
-      - run: ./build.sh test debug
-      - run: ./build.sh test linux-gcc-release

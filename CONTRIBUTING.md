@@ -37,7 +37,7 @@ git config --local core.hooksPath .githooks
 - Проверь `git diff --cached --stat`. Личные модели, сохранения и результаты сборки остаются локальными.
 - Обнови документацию, если поменялись команды, управление или формат данных.
 
-GitHub Actions запускает проверки при push и pull request, а также вручную.
+GitHub Actions проверяет только форматирование C и C++ при push и pull request.
 У workflow есть только права на чтение содержимого репозитория.
 
 ## Сборка и clangd
@@ -84,5 +84,4 @@ ln -s build/linux-clang-release/compile_commands.json compile_commands.json
 Сценарии тестирования находятся в [tools/checks.py](tools/checks.py).
 Тесты запускаются во временном каталоге, отдельно от пользовательской галереи.
 
-В GitHub Actions выполняются сборки Clang Debug и GCC Release с тестами CPU.
-Импорт Blender, GPU и окно SDL3 проверяй локально.
+Сборку, тесты CPU, импорт Blender, GPU и окно SDL3 проверяй локально.

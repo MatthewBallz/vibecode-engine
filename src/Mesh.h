@@ -15,13 +15,14 @@ struct Vertex {
     glm::vec3 tint{1.0f};
 };
 
-// Mirrors the ObjectUBO block in the shaders (std140, 96 bytes).
+// Mirrors the ObjectUBO block in the shaders (std140, 112 bytes).
 struct ObjectUBO {
     glm::mat4 model;     // 64
     glm::vec4 color;     // 16  xyz albedo, w alpha
-    glm::vec4 material;  // 16  x shininess, y specular intensity
+    glm::vec4 material;  // 16  x shininess, y specular intensity, z illustrated, w overlay
+    glm::vec4 flags;     // 16  x unlit, y alpha cutoff (0 = disabled)
 };
-static_assert(sizeof(ObjectUBO) == 96, "ObjectUBO must be 96 bytes");
+static_assert(sizeof(ObjectUBO) == 112, "ObjectUBO must be 112 bytes");
 
 struct MeshInitInfo {
     bool overlay = false;
@@ -46,6 +47,14 @@ public:
         shininess_ = shininess; specular_ = specular; dirty_ = true;
     }
     void setIllustrated() { illustrated_ = true; dirty_ = true; }
+    // Unlit objects output their albedo directly (no scene lighting), e.g. the
+    // photo companion card that must stay bright and readable.
+    void setUnlit(bool enabled = true) { unlit_ = enabled; dirty_ = true; }
+    // Discard fragments whose texture alpha is below `cutoff` (glTF alphaMode MASK).
+    void setAlphaMask(float cutoff = 0.5f) {
+        alphaCutoff_ = cutoff > 0.0f ? cutoff : 0.5f;
+        dirty_ = true;
+    }
     Bounds bounds() const { return bounds_; }
     void setVisible(bool visible) { visible_ = visible; }
     bool visible() const { return visible_; }
@@ -90,6 +99,8 @@ private:
     vk::ImageView textureView_{};
     vk::Sampler sampler_{};
     bool illustrated_ = false;
+    bool unlit_ = false;
+    float alphaCutoff_ = 0.0f;
     bool destroyed_ = false;
 
     glm::mat4 model_ = glm::mat4(1.0f);

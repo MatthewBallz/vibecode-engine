@@ -36,6 +36,32 @@ blue). Faces are triangles with a byte count and three unsigned 32-bit indices.
 The local up axis is +Y, forward is +Z, and the feet sit at y=0. The placement
 and scale of each figure are set in `app/DemoScene.cpp`.
 
+## Poly Haven exhibits
+
+Six high-detail CC0 models from [Poly Haven](https://polyhaven.com) are placed
+around the room with the engine's own glTF 2.0 loader (`src/GltfLoader.cpp`):
+the **Gothic Statue** in the back-left corner, **Potted Plant 01** beside the
+left plinth, **Potted Plant 02** behind the right plinth, **Marble Bust 01** on
+a corner column, the **Horse Statue** on the tall left pedestal and the vintage
+**Camera 01** on the tall right pedestal. All six are visible from the default
+gallery camera as well as from Play mode. They are static scenery: the editor's
+selectable slots still contain only the original six figures and the box/sphere
+primitives, and the exhibits are not saved in `gallery.vks`.
+
+The 2K glTF files live in `assets/models/polyhaven/<id>/`; authors, sources and
+the exact modifications (RGBA leaf cut-outs for the plants) are listed in
+`assets/models/polyhaven/CREDITS.md`.
+
+## Photo companion (Play mode)
+
+A second picture — the chat screenshot `assets/textures/follower.png` — floats
+in the world during Play mode as an unlit billboard next to the player's view.
+It eases after the player as they walk, run, turn and jump, gently bobs, always
+faces the camera, and slides closer to the eye when the room bounds would clip
+it. It is hidden in Edit mode and snaps into place when Play starts. In
+windowed mode press `Tab` to enter Play, or pass `--play` to start there
+directly (also works with `--headless --play --out play.png`).
+
 ---
 
 ## Features
@@ -55,6 +81,13 @@ and scale of each figure are set in `app/DemoScene.cpp`.
 - **Universal image loading** — PNG / JPEG / BMP / TGA decoded with
   [`stb_image`](https://github.com/nothings/stb); images are read from disk at
   startup, so a texture can be swapped without recompiling.
+- **glTF 2.0 model loading** — a compact built-in loader (`src/GltfLoader.cpp`)
+  reads external `.bin` buffers and image files, node hierarchies and morph
+  targets, bakes world transforms into the vertices and maps PBR base colour
+  and roughness/metallic factors onto the Blinn-Phong shader. Materials support
+  `alphaMode: "MASK"` via an alpha-cutoff discard.
+- **Photo companion** — an unlit world-space billboard that trails the player
+  in Play mode.
 - **Procedural geometry** — cube, sphere, plane, quad and box builders.
 - **Scene editor and play mode** with flight, picking, undo, local scene files and fixed-step collisions.
 - **Window-resize handling** — the swapchain, depth target and framebuffers are
@@ -77,27 +110,30 @@ vkengine/
 ├── CMakeLists.txt          # engine library + demo app, presets-driven
 ├── CMakePresets.json       # GCC/Clang (Ninja) + MSVC (VS2022), Debug/Release
 ├── shaders/                # mesh.vert / mesh.frag  ->  SPIR-V at build time
-├── assets/models/          # six static gallery meshes
-├── assets/textures/        # andrey.png (the framed photograph)
+├── assets/models/          # six static gallery PLY meshes + polyhaven/ (glTF exhibits, CC0)
+├── assets/textures/        # andrey.png (framed photograph), follower.png (Play companion)
 ├── src/                    # ---- engine library (target: vkengine) ----
 │   ├── VulkanContext.{h,cpp}  # instance, device, queues, memory, buffers
 │   ├── Texture.{h,cpp}        # RAII image/view/sampler, sRGB, mipmaps
 │   ├── ImageLoader.{h,cpp}    # stb_image PNG/JPEG decode -> RGBA8
 │   ├── Mesh.{h,cpp}           # vertex/index/UBO + descriptor set, geometry
+│   ├── GltfLoader.{h,cpp}     # glTF 2.0 JSON + external .bin/image loader
 │   ├── Engine.{h,cpp}         # scene, pipeline, swapchain/offscreen, frames
 │   └── Camera.h               # orbit camera, view/projection matrices
 ├── app/                    # ---- demo application (target: vkengine_demo) ----
 │   ├── main.cpp               # CLI, window loop, image output
 │   ├── Character.{h,cpp}      # vertex-painted PLY reader
-│   └── DemoScene.{h,cpp}      # gallery, figures, props, and camera
+│   ├── PhotoFollower.{h,cpp}  # Play-mode billboard companion
+│   └── DemoScene.{h,cpp}      # gallery, figures, props, exhibits and camera
 └── third_party/
     ├── vulkan-headers/     # vendored Vulkan-Headers (C + C++ HPP)
     └── stb/                # vendored stb_image / stb_image_write
 ```
 
 **Binding model.** Set 0 holds the scene uniform block (view/projection, light,
-ambient); set 1 holds a per-object uniform block (model, albedo, material) plus
-a combined image sampler. One graphics pipeline draws every mesh.
+ambient); set 1 holds a per-object uniform block (model, albedo, material flags
+such as unlit and alpha cutoff) plus a combined image sampler. One graphics
+pipeline draws every mesh.
 
 **Two render targets, one code path.** Windowed mode renders into the swapchain
 and presents; headless mode renders into an offscreen image and copies it into
@@ -169,6 +205,10 @@ The executable is `vkengine_demo`; the engine is the static library `vkengine`.
 
 # Windowed self-check (renders, resizes the window, exits 0)
 ./build/linux-gcc-release/vkengine_demo --smoke-test
+
+# Start directly in Play mode (windowed) or render a Play-mode frame headless
+./build/linux-gcc-release/vkengine_demo --play
+./build/linux-gcc-release/vkengine_demo --headless --play --out play.png
 ```
 
 ### Command-line options
@@ -182,20 +222,24 @@ The executable is `vkengine_demo`; the engine is the static library `vkengine`.
 | `--frames <n>` | number of frames to render headless (default 1) |
 | `--animate <deg>` | headless: orbit the camera this many degrees per frame |
 | `--photo <path>` | override the photograph file |
+| `--follower <path>` | override the Play-mode companion picture file |
+| `--play` | start in first-person Play mode (also with `--headless`) |
 | `--shader-dir <path>` | override where SPIR-V is loaded from |
 | `--smoke-test` | windowed self-check: render, resize, render, exit |
 
 ### Controls (windowed)
 
 Start in Edit mode. Press `N` to place a sphere in front of the camera,
-then `Tab` to play. Look down at the sphere and press `E` to push it.
-Returning to Edit restores the original camera and pre-play object positions.
+then `Tab` to play. Look down at the sphere and press `E` to push it. In Play
+the chat screenshot companion floats beside your view, trailing you as you
+move and jump. Returning to Edit restores the original camera, the
+pre-play object positions and hides the companion.
 
 | Input | Action |
 |---|---|
 | F1 / H | Toggle help / hide or show all overlays |
 | Tab | Switch between the editor and first-person play |
-| WASD / Shift | Move relative to the camera / move faster |
+| WASD / Shift | Move relative to the camera / move faster (walk 2.55 m/s, run 5 m/s in Play) |
 | Space / E in Play | Jump / push a box or sphere within 3.5 units |
 | Hold right mouse / Q or E in Edit | Look around / fly down or up |
 | Left drag / middle drag | Orbit / pan |
@@ -214,7 +258,8 @@ Returning to Edit restores the original camera and pre-play object positions.
 
 The editor has six box and six sphere slots. Save files store the visibility,
 position, yaw and scale of each slot and figure. Loading is explicit. The stage,
-picture and baked contact shading stay fixed. Play uses 120 Hz axis-aligned box
+picture, Poly Haven exhibits (pedestals, pots and statue are solid in Play) and
+baked contact shading stay fixed. Play uses 120 Hz axis-aligned box
 collisions, including approximations for spheres and characters. Place objects
 clear of other geometry and keep the player spawn at (0, 0, 3.8) clear.
 Losing window focus exits Play and releases mouse capture.
@@ -236,6 +281,27 @@ The image is mapped onto a fixed **16:9** quad, so a 16:9 source fills it
 exactly; a different aspect ratio is stretched to fit. To use an alternate file
 without touching `assets/`, pass `--photo /path/to/image.png`. The on-disk
 image is only ever read — never modified or transmitted.
+
+The Play-mode companion card is likewise read from
+`assets/textures/follower.png` at startup (or `--follower <path>`); it is drawn
+at its native aspect ratio on an unlit billboard, so replacing the file swaps
+the companion without recompiling.
+
+## glTF loader scope
+
+`src/GltfLoader.cpp` is intentionally small and tailored to static exhibit
+props. It supports glTF 2.0 JSON with external `.bin` buffers and external
+image files, accessors of any component type (normalized or not, interleaved),
+`POSITION` / `NORMAL` / `TEXCOORD_0`, uint8/16/32 indices, node `matrix` or
+TRS hierarchies, linear-blend morph targets driven by active weights,
+`baseColorFactor` + `baseColorTexture`, and `alphaMode: "MASK"` (the cutoff is
+passed to the shader, which discards by `baseColorFactor.a * texture.a`).
+Because the renderer is forward Blinn-Phong rather than metallic-roughness
+PBR, `roughnessFactor`/`metallicFactor` are mapped to shininess/specular
+strength and normal/roughness textures are ignored. Not supported: `data:` URI
+buffers/images, sparse accessors, compressed meshes, skinning/animation,
+alpha blending (BLEND renders opaque) and material extensions; any
+`extensionsRequired` entry rejects the file.
 
 ## Limitations
 
@@ -268,3 +334,6 @@ image is only ever read — never modified or transmitted.
 Vulkan-Headers are Apache-2.0; stb_image / stb_image_write are public domain
 (UFL-1.0 / Unlicense); GLFW is Zlib/libpng; GLM is Happy-Browse/Brown. See the
 respective headers for details.
+
+The Poly Haven models in `assets/models/polyhaven/` are CC0 1.0 (public
+domain); see `assets/models/polyhaven/CREDITS.md` for authors and sources.

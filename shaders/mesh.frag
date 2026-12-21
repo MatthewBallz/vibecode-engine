@@ -15,7 +15,8 @@ layout(set = 0, binding = 0) uniform SceneUBO {
 layout(set = 1, binding = 0) uniform ObjectUBO {
     mat4 model;       // offset 0
     vec4 color;       // offset 64  xyz = linear albedo tint, w = alpha
-    vec4 material;    // offset 80  x = shininess, y = specular intensity
+    vec4 material;    // offset 80  x = shininess, y = specular intensity, z = illustrated, w = overlay
+    vec4 flags;       // offset 96  x = unlit, y = alpha cutoff (0 = disabled)
 } object;
 
 // Combined image sampler (texture + sampler bound together). Color textures are
@@ -45,12 +46,24 @@ void main() {
         outColor = vec4(fragTint, 1.0);
         return;
     }
+    vec4 texColor = texture(tex, fragTexCoord);
+    // glTF alphaMode MASK: cut out fragments below the material's opacity
+    // threshold (baseColorFactor alpha * texture alpha).
+    if (object.flags.y > 0.0 && texColor.a * object.color.w < object.flags.y) {
+        discard;
+    }
+
+    vec3 albedo = object.color.xyz * texColor.xyz * fragTint; // linear
+
+    if (object.flags.x > 0.5) {
+        // Unlit: output the albedo at full brightness (e.g. the photo companion).
+        outColor = vec4(linearToSrgb(albedo), 1.0);
+        return;
+    }
+
     vec3 N = normalize(fragNormal);
     vec3 L = normalize(scene.lightDir.xyz);
     vec3 V = normalize(scene.viewPos.xyz - fragPos);
-
-    vec4 texColor = texture(tex, fragTexCoord);
-    vec3 albedo = object.color.xyz * texColor.xyz * fragTint; // linear
 
     // Ambient + Lambertian diffuse + Blinn-Phong specular, all in linear light.
     vec3 ambient = scene.ambient.xyz * albedo;

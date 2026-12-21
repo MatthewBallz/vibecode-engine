@@ -87,6 +87,7 @@ add_library(vkengine STATIC
     src/Texture.cpp
     src/ImageLoader.cpp
     src/Mesh.cpp
+    src/GltfLoader.cpp
     src/Engine.cpp)
 
 # First-party sources warn normally; vendored headers are SYSTEM so their own
@@ -116,6 +117,7 @@ vkengine_set_warnings(vkengine)
 add_executable(vkengine_demo
     app/main.cpp
     app/Editor.cpp
+    app/PhotoFollower.cpp
     app/DemoScene.cpp
     app/Character.cpp)
 

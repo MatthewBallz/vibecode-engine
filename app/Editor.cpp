@@ -35,7 +35,7 @@ std::string number(float n) {
     return buf;
 }
 } // namespace
-Editor::Editor(Engine &e, const GalleryActors &actors)
+Editor::Editor(Engine &e, const GalleryActors &actors, const std::string &followerPath)
     : engine(e), cam(e.camera()), home(cam), meshes(actors.begin(), actors.end()),
       names{"COBALT", "EMBER", "ORBIT", "MATCHPOINT", "PIP", "RELAY"} {
     for (auto m : meshes) {
@@ -63,6 +63,8 @@ Editor::Editor(Engine &e, const GalleryActors &actors)
     }
     initial = layout;
     sync();
+    if (!followerPath.empty())
+        follower_.init(e, followerPath);
 }
 void Editor::message(std::string s) {
     notice = std::move(s);
@@ -103,6 +105,7 @@ void Editor::capture(bool enabled) {
 void Editor::togglePlay() {
     if (play) {
         play = false;
+        follower_.deactivate();
         layout = savedEdit;
         sync();
         cam = previous;
@@ -114,7 +117,14 @@ void Editor::togglePlay() {
               {{1.89f, 0, -.9f}, {2.87f, .42f, .08f}},
               {{-1.48f, 0, .32f}, {-.80f, .167f, 1.f}},
               {{.80f, 0, .32f}, {1.48f, .167f, 1.f}},
-              {{1.67f, 1.64f, -1.45f}, {3.16f, 2.53f, -1.29f}}};
+              {{1.67f, 1.64f, -1.45f}, {3.16f, 2.53f, -1.29f}},
+              // Static Poly Haven exhibits: pedestals, plant pots and the statue.
+              {{-4.41f, 0, -2.82f}, {-3.79f, 1.04f, -2.18f}},
+              {{3.60f, 0, -3.05f}, {4.70f, 1.30f, -1.95f}},
+              {{4.90f, 0, -4.77f}, {5.54f, 1.06f, -4.13f}},
+              {{-2.61f, 0, -2.61f}, {-2.09f, .56f, -2.09f}},
+              {{2.86f, 0, -4.04f}, {3.44f, .50f, -3.46f}},
+              {{-6.344f, 0, -5.798f}, {-3.556f, 2.262f, -3.002f}}};
     for (size_t i = 0; i < layout.size(); ++i)
         if (layout[i].visible)
             solids.push_back(meshes[i]->bounds().transformed(layout[i].matrix()));
@@ -131,6 +141,7 @@ void Editor::togglePlay() {
     fly = jump = false;
     play = true;
     accumulator = 0;
+    follower_.activate(cam);
     capture(true);
 }
 void Editor::push() {
@@ -458,6 +469,10 @@ void Editor::attach(GLFWwindow *w) {
     });
     capture(false);
 }
+void Editor::startPlay() {
+    if (!play)
+        togglePlay();
+}
 void Editor::update(float dt) {
     dt = glm::clamp(dt, 0.f, .1f);
     auto down = [&](int k) { return window && glfwGetKey(window, k) == GLFW_PRESS; };
@@ -479,6 +494,7 @@ void Editor::update(float dt) {
             jump = false;
         }
         cam.move(player.feet + V(0, 1.58f, 0) - cam.eyePosition());
+        follower_.update(dt, cam, glm::length(dir) * (sprint ? 5.f : 2.55f));
     } else if (!down(GLFW_KEY_LEFT_CONTROL) && !down(GLFW_KEY_RIGHT_CONTROL))
         cam.move(dir * (speed * dt * (sprint ? 3 : 1)));
     elapsed += dt;
@@ -594,6 +610,8 @@ void Editor::selfCheck() {
     auto saved = layout;
     key(GLFW_KEY_TAB, 0);
     require(play);
+    if (follower_.ready())
+        require(follower_.active() && follower_.mesh()->visible());
     key(GLFW_KEY_SPACE, 0);
     update(.05f);
     require(player.feet.y > 0);
@@ -606,6 +624,8 @@ void Editor::selfCheck() {
     engine.renderHeadlessFrame();
     key(GLFW_KEY_TAB, 0);
     require(!play && layout == saved);
+    if (follower_.ready())
+        require(!follower_.active() && !follower_.mesh()->visible());
     key(GLFW_KEY_BACKSPACE, 0);
     require(layout == initial);
     cam = home;

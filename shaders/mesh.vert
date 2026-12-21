@@ -19,7 +19,8 @@ layout(set = 0, binding = 0) uniform SceneUBO {
 layout(set = 1, binding = 0) uniform ObjectUBO {
     mat4 model;       // offset 0
     vec4 color;       // offset 64  xyz = albedo, w = alpha
-    vec4 material;    // offset 80  x = shininess, y = specular intensity, z = illustrated shading
+    vec4 material;    // offset 80  x = shininess, y = specular intensity, z = illustrated shading, w = overlay
+    vec4 flags;       // offset 96  x = unlit, y = alpha cutoff (0 = disabled)
 } object;
 
 layout(location = 0) out vec3 fragPos;     // world-space position

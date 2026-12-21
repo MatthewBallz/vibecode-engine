@@ -1,6 +1,7 @@
 #pragma once
 #include "Engine.h"
 #include "DemoScene.h"
+#include "PhotoFollower.h"
 namespace vkeng {
 class Editor {
     Engine &engine;
@@ -13,6 +14,7 @@ class Editor {
     std::vector<Layout> undo, redo;
     std::vector<Bounds> solids;
     Player player;
+    PhotoFollower follower_;
     Layout savedEdit;
     std::vector<glm::vec3> velocity;
     void simulate();
@@ -39,9 +41,13 @@ class Editor {
     void overlay(int width, int height);
 
   public:
-    Editor(Engine &, const GalleryActors &);
+    // `followerPath` is the photo companion card shown in Play mode; when empty
+    // or unreadable the companion is simply disabled.
+    Editor(Engine &, const GalleryActors &, const std::string &followerPath = {});
     void attach(GLFWwindow *);
     void update(float dt);
+    // Enter Play mode programmatically (used by --play).
+    void startPlay();
     void selfCheck();
 };
 } // namespace vkeng

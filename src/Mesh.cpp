@@ -92,6 +92,7 @@ void Mesh::uploadUniforms() {
     data.model = model_;
     data.color = color_;
     data.material = glm::vec4(shininess_, specular_, illustrated_ ? 1.0f : 0.0f, overlay_ ? 1.f : 0.f);
+    data.flags = glm::vec4(unlit_ ? 1.0f : 0.0f, alphaCutoff_, 0.0f, 0.0f);
     std::memcpy(objectUBOMapped_, &data, sizeof(data));
 }
 

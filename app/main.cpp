@@ -33,6 +33,17 @@ std::string resolvePhotoPath(const std::string& cliArg) {
     return baked; // missing -> DemoScene warns and skips the picture
 }
 
+// Resolve the photo companion card (shown in Play mode). Same lookup order as
+// the framed photo: explicit --follower, baked asset dir, CWD-relative assets.
+std::string resolveFollowerPath(const std::string& cliArg) {
+    if (!cliArg.empty()) return cliArg;
+    const std::string baked = std::string(VKENGINE_ASSET_DIR) + "/textures/follower.png";
+    if (fileExists(baked)) return baked;
+    const char* rel = "assets/textures/follower.png";
+    if (fileExists(rel)) return rel;
+    return baked; // missing -> Editor warns and disables the companion
+}
+
 void writePPM(const std::string& path, uint32_t w, uint32_t h, const std::vector<uint8_t>& bgra) {
     std::ofstream f(path, std::ios::binary);
     if (!f) { std::cerr << "[demo] cannot write " << path << "\n"; return; }
@@ -67,10 +78,11 @@ void writeImage(const std::string& path, uint32_t w, uint32_t h, const std::vect
 int main(int argc, char** argv) {
     std::string outPath = "frame.png";
     std::string photoArg;
+    std::string followerArg;
     std::string shaderDir;
     uint32_t width = 2560, height = 1440, frames = 1;
     double animDeg = 0.0; // headless: orbit the camera this many degrees per frame
-    bool headless = false, editorCheck = false;
+    bool headless = false, editorCheck = false, playStart = false;
     enum class View { Gallery, Pair, Bird, Astronaut, Kitten, Cyborg };
     View view = View::Gallery;
     bool fullscreen = false;
@@ -86,6 +98,8 @@ int main(int argc, char** argv) {
         else if (a == "--height")     { if (auto v = next()) height = static_cast<uint32_t>(std::strtoul(v, nullptr, 10)); }
         else if (a == "--frames")     { if (auto v = next()) frames = static_cast<uint32_t>(std::strtoul(v, nullptr, 10)); }
         else if (a == "--photo")      { if (auto v = next()) photoArg = v; }
+        else if (a == "--follower")   { if (auto v = next()) followerArg = v; }
+        else if (a == "--play")       playStart = true;
         else if (a == "--shader-dir") { if (auto v = next()) shaderDir = v; }
         else if (a == "--animate")    { if (auto v = next()) animDeg = std::strtod(v, nullptr); }
         else if (a == "--close-up")   view = View::Pair;
@@ -123,9 +137,17 @@ int main(int argc, char** argv) {
     if (headless) {
         if (!engine.initHeadless(cfg)) return 1;
         setupScene();
+        const std::string followerPath = resolveFollowerPath(followerArg);
         if (editorCheck) {
-            vkeng::Editor editor(engine, actors);
+            vkeng::Editor editor(engine, actors, followerPath);
             editor.selfCheck();
+        } else if (playStart) {
+            // Start directly in Play mode: the photo companion follows the
+            // eye and the player logic settles before the first rendered frame.
+            vkeng::Editor editor(engine, actors, followerPath);
+            editor.startPlay();
+            for (int i = 0; i < 8; i++)
+                editor.update(1.f / 60.f);
         }
         for (uint32_t f = 0; f < frames; f++) {
             if (f > 0 && animDeg != 0.0)
@@ -157,8 +179,10 @@ int main(int argc, char** argv) {
     }
     setupScene();
 
-    vkeng::Editor editor(engine, actors);
+    vkeng::Editor editor(engine, actors, resolveFollowerPath(followerArg));
     editor.attach(window);
+    if (playStart)
+        editor.startPlay();
 
     if (smokeTest) {
         // Automated windowed verification: render a few frames, resize the

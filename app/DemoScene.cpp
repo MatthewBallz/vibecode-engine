@@ -3,11 +3,16 @@
 #include "Mesh.h"
 #include "Texture.h"
 #include "Character.h"
+#include "GltfLoader.h"
 #include <glm/gtc/matrix_transform.hpp>
+#include <algorithm>
 #include <cstdint>
 #include <cmath>
+#include <initializer_list>
+#include <map>
 #include <stdexcept>
 #include <iostream>
+#include <string>
 #include <vector>
 
 namespace {
@@ -198,6 +203,25 @@ GalleryActors buildDemoScene(Engine &engine, const std::string &photoPath) {
         stage.box(origin + V(0,.126f,0), {.685f,.012f,.685f}, side < 0 ? blue : orange);
         stage.contactShadow(origin + V(0,.167f,0), .25f, .18f, .68f);
     }
+    // Pedestals for the large Poly Haven sculptures: the horse on the left and
+    // the vintage camera on the right clear the neighbouring plinth exhibits,
+    // while the marble bust stands on a slim column in the far right corner.
+    struct Pedestal {
+        V center;   // x/z position, y = top surface height
+        float width, depth;
+        V accent;
+        float shadowX, shadowZ;
+    };
+    for (const Pedestal &p : {Pedestal{{-4.10f, 1.04f, -2.50f}, .62f, .64f, blue, .19f, .18f},
+                              Pedestal{{4.15f, 1.30f, -2.50f}, 1.10f, 1.10f, orange, .17f, .24f},
+                              Pedestal{{5.22f, 1.06f, -4.45f}, .64f, .64f, orange, .17f, .17f}}) {
+        const float h = p.center.y;
+        stage.box({p.center.x, h * .5f, p.center.z}, {p.width, h, p.depth}, {.021f, .033f, .06f});
+        stage.box({p.center.x, h - .045f, p.center.z}, {p.width + .012f, .016f, p.depth + .012f},
+                  p.accent);
+        stage.contactShadow({p.center.x, h + .001f, p.center.z}, p.shadowX, p.shadowZ,
+                            std::max(p.width, p.depth));
+    }
     auto *exhibit = engine.addMesh(stage.vertices, stage.indices, engine.defaultTexture());
     if (!exhibit)
         throw std::runtime_error("Cannot create stage mesh");
@@ -266,6 +290,61 @@ GalleryActors buildDemoScene(Engine &engine, const std::string &photoPath) {
         std::cerr << "[demo] photo not loaded from '" << photoPath
                   << "'; building the scene without the framed picture\n";
     }
+
+    // ---- Poly Haven sculptures (CC0, see assets/models/polyhaven/CREDITS.md) ----
+    // Placement translations are baked so each model's local AABB footprint centre
+    // lands on its pedestal/floor spot: world = T * R_y(yaw) * S(scale).
+    std::map<std::string, Texture *> modelTextures;
+    auto modelTexture = [&](const std::string &path) -> Texture * {
+        if (path.empty()) return engine.defaultTexture();
+        auto found = modelTextures.find(path);
+        if (found != modelTextures.end()) return found->second;
+        TextureParams tp;
+        tp.format = vk::Format::eR8G8B8A8Srgb;
+        tp.mipmaps = true;
+        tp.addressMode = vk::SamplerAddressMode::eRepeat;
+        Texture *tex = engine.loadTextureFile(path, tp);
+        if (!tex) {
+            std::cerr << "[demo] model texture not loaded from '" << path
+                      << "'; using the default texture\n";
+            tex = engine.defaultTexture();
+        }
+        modelTextures.emplace(path, tex);
+        return tex;
+    };
+    auto placeModel = [&](const char *id, V translation, float yawDeg, float scale) {
+        const std::string name = id;
+        const auto file = dir / "polyhaven" / name / (name + "_2k.gltf");
+        GltfModel model;
+        std::string error;
+        if (!loadGltf(file.string(), model, &error)) {
+            std::cerr << "[demo] model '" << name << "' not loaded from '" << file.string()
+                      << "': " << error << "\n";
+            return;
+        }
+        const glm::mat4 placement = glm::translate(glm::mat4(1.0f), translation) *
+                                    glm::rotate(glm::mat4(1.0f), glm::radians(yawDeg), V(0, 1, 0)) *
+                                    glm::scale(glm::mat4(1.0f), V(scale));
+        for (const auto &prim : model.primitives) {
+            Mesh *mesh = engine.addMesh(prim.vertices, prim.indices, modelTexture(prim.texturePath));
+            if (!mesh) {
+                std::cerr << "[demo] model '" << name << "' primitive '" << prim.name
+                          << "' could not be uploaded\n";
+                continue;
+            }
+            mesh->setColor(prim.baseColor);
+            mesh->setMaterial(prim.shininess, prim.specular);
+            if (prim.alphaCutoff > 0.0f)
+                mesh->setAlphaMask(prim.alphaCutoff);
+            mesh->setModel(placement);
+        }
+    };
+    placeModel("gothic_statue", {-4.5526f, 0.0207f, -4.0450f}, 42.f, 1.30f);
+    placeModel("potted_plant_01", {-2.2825f, 0.0154f, -2.3235f}, 25.f, 1.12f);
+    placeModel("potted_plant_02", {3.1537f, -0.0001f, -3.6249f}, -25.f, 1.22f);
+    placeModel("marble_bust_01", {5.2085f, 1.0599f, -4.4684f}, -36.f, 1.55f);
+    placeModel("horse_statue_01", {-4.1070f, 1.0399f, -2.5084f}, 130.f, 3.00f);
+    placeModel("Camera_01", {4.3628f, 1.2992f, -2.6039f}, -42.f, 3.10f);
 
     engine.setLight(V(-.35f, .83f, .63f), V(.93f, .915f, .91f), V(.35f, .38f, .49f));
     engine.camera() = Camera({0, 1.18f, 0}, 4.24f, 90.f, 3.5f, 44.f);

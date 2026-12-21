@@ -5,5 +5,3 @@
 #include <stb_image_write.h>
 #define CGLTF_IMPLEMENTATION
 #include <cgltf.h>
-#define MINIAUDIO_IMPLEMENTATION
-#include <miniaudio.h>

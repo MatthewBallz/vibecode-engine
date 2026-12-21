@@ -7,42 +7,54 @@ Dear ImGui, stb, cgltf и miniaudio.
 
 ## Linux
 
-Нужны CMake 3.22+, Ninja, Clang или GCC, SDL3 с CMake-конфигом, GLM,
-загрузчик и драйвер Vulkan 1.3, glslangValidator либо glslc. На Linux с Clang
-сборка использует LLD, если он установлен.
+Нужны Bash 5+, Clang или GCC, pkg-config, SDL3, GLM, загрузчик
+Vulkan и glslangValidator либо glslc. Для запуска нужен драйвер Vulkan 1.3.
+При наличии LLD Clang использует его для линковки. Скрипт вызывает компилятор
+напрямую. Python 3.12+ нужен для подготовки зависимостей и запуска тестов.
+В обычной сборке Python не участвует.
 
 ```sh
-# Только для свежего клона или обновления зависимостей
-cmake -P tools/deps.cmake
-
-./build.sh
-./build/linux-clang-release/vkengine_demo
+python3 tools/deps.py  # один раз после клонирования или обновления версий
+./build.sh             # редактор, Clang Release
+./build.sh run         # собрать и запустить
+./build.sh debug       # Clang Debug
+./build.sh test        # собрать и проверить без GPU
+./build.sh gpu         # те же проверки плюс редактор и орбита на Vulkan
+./build.sh test gcc debug
+./build.sh rebuild     # принудительно пересобрать текущую конфигурацию
+./build.sh --help
 ```
 
-Первая команда скачивает ImGui, cgltf и miniaudio в игнорируемую папку
-`.deps/` и проверяет SHA-256. Версии и хеши находятся в `tools/deps.cmake`.
-Сборка не скачивает файлы. Заголовки Vulkan C и stb лежат в `third_party/`.
-Условия лицензий указаны в заголовках и в LICENSE.txt ImGui.
+Команда `python3 tools/deps.py` загружает ImGui, cgltf и miniaudio в
+`.deps/` и проверяет SHA-256. Версии и хеши находятся в [tools/deps.py](tools/deps.py).
+Заголовки Vulkan C и stb лежат в `third_party/`. Условия лицензий указаны
+в заголовках и в LICENSE.txt ImGui. Обычная сборка работает без сети.
 
-Скрипт запускает CMake, сборку и CTest. Другие варианты доступны через
-`./build.sh linux-clang-debug`, `./build.sh linux-gcc-release` и
-`./build.sh linux-gcc-debug`. Число параллельных задач задаёт `JOBS`.
-Для быстрой пересборки достаточно `cmake --build --preset linux-clang-release`.
+Полные имена конфигураций — `linux-clang-release`, `linux-clang-debug`,
+`linux-gcc-release` и `linux-gcc-debug`. Пример ограничения параллелизма —
+`JOBS=4 ./build.sh`. По умолчанию используется `nproc`. Для запуска
+с аргументами используй `./build/linux-clang-release/vkengine_demo`.
 
 ## Windows
 
-Нужны Visual Studio 2022 с C++ x64, CMake, Vulkan SDK, SDL3 и GLM.
-Если библиотеки вне стандартных путей, добавь каталоги установки в
-`CMAKE_PREFIX_PATH`. Используй x64 Developer Command Prompt.
+В x64 Developer Command Prompt для Visual Studio 2022 нужен Vulkan SDK с компилятором шейдеров в PATH. Укажи каталог распакованного
+SDL3-devel для Visual C++ с `include` и `lib/x64`, а также каталог с `glm/glm.hpp`.
 
 ```bat
-cmake -P tools\deps.cmake
+rem Python 3.12+ нужен для deps.py и тестов
+set "SDL3_DIR=C:\dev\SDL3"
+set "GLM_DIR=C:\dev\glm"
+python tools\deps.py
 build.bat
+build.bat test debug
 build\windows-msvc-release\Release\vkengine_demo.exe
 ```
 
-Отладочный вариант собирается через `build.bat windows-msvc-debug`.
-Пресеты Windows требуют проверки на Windows.
+Поддерживаются `windows-msvc-debug` и `windows-msvc-release`.
+Скрипт вызывает MSVC с `/MP`, собирает шейдеры и копирует SDL3.dll к редактору.
+Сторонние библиотеки кешируются в каждой конфигурации. После их обновления
+выполни `build.bat rebuild` для Release и `build.bat debug rebuild` для Debug.
+Полную сборку MSVC ещё нужно проверить на Windows.
 
 ## Редактор
 
@@ -142,7 +154,7 @@ demo=./build/linux-clang-release/vkengine_demo
 - Прежний `--model file.glb` по-прежнему временно заменяет Pip. Для добавления
   независимого объекта используй `--import`. Встроенные PLY остаются на месте.
 
-Если CMake обнаружил Blender, CTest создаёт временный куб и проверяет его импорт
+Если доступен Blender, команда `./build.sh test` создаёт временный куб и проверяет его импорт
 без видеокарты. Команда `--editor-check --import "/path/to/model.blend" --out build/check.png`
 дополнительно проверяет обработку события перетаскивания после первого кадра,
 загрузку снимка и Undo/Redo. Для проверки требуется Vulkan.
@@ -168,11 +180,9 @@ demo=./build/linux-clang-release/vkengine_demo
   `--smoke-test` запускается отдельно и сам закрывается после 20 кадров.
 
 ```sh
-cmake --preset linux-clang-release -DVKENGINE_GPU_TESTS=ON
-./build.sh
+./build.sh gpu
 ```
 
-Чтобы отключить GPU-тесты, повтори конфигурацию с `-DVKENGINE_GPU_TESTS=OFF`.
 В движке нет восстановления после потери устройства или поверхности.
 
 Инструкции по форматированию и локальным проверкам находятся в [CONTRIBUTING.md](CONTRIBUTING.md).

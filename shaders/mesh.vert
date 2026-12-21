@@ -15,8 +15,8 @@ layout(set = 0, binding = 0) uniform SceneUBO {
     vec4 ambient;     // offset 176  xyz = ambient radiance
 } scene;
 
-// Object-uniform block (set 1, binding 0)
-layout(set = 1, binding = 0) uniform ObjectUBO {
+// Per-draw push constants
+layout(push_constant) uniform DrawData {
     mat4 model;       // offset 0
     vec4 color;       // offset 64  xyz = albedo, w = alpha
     vec4 material;    // offset 80  x = shininess, y = specular intensity, z = illustrated shading
@@ -31,13 +31,6 @@ layout(location = 3) out vec3 fragTint;
 
 void main() {
     fragTint = inTint;
-    if (object.material.w > 0.5) {
-        gl_Position = vec4(inPos, 1.0);
-        fragPos = inPos;
-        fragNormal = inNormal;
-        fragTexCoord = inTexCoord;
-        return;
-    }
     vec4 worldPos = object.model * vec4(inPos, 1.0);
     fragPos = worldPos.xyz;
     // Uniform scale + rotation only in this demo, so mat3(model) preserves

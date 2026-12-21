@@ -1,12 +1,13 @@
 #pragma once
 #include "Engine.h"
 #include "DemoScene.h"
+#include <SDL3/SDL.h>
 namespace vkeng {
 class Editor {
     Engine &engine;
     Camera &cam;
     Camera home, previous;
-    GLFWwindow *window = nullptr;
+    SDL_Window *window = nullptr;
     std::vector<Mesh *> meshes;
     std::vector<std::string> names;
     Layout layout, initial;
@@ -36,11 +37,16 @@ class Editor {
     void spawn(bool sphere);
     void sync();
     void togglePlay();
-    void overlay(int width, int height);
+    void overlay();
 
   public:
     Editor(Engine &, const GalleryActors &);
-    void attach(GLFWwindow *);
+    void attach(SDL_Window *w) {
+        window = w;
+        capture(false);
+    }
+    void event(const SDL_Event &);
+    bool quitting = false;
     void update(float dt);
     void selfCheck();
 };

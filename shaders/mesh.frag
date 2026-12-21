@@ -11,8 +11,8 @@ layout(set = 0, binding = 0) uniform SceneUBO {
     vec4 ambient;     // offset 176  xyz = ambient radiance
 } scene;
 
-// Object-uniform block (set 1, binding 0).
-layout(set = 1, binding = 0) uniform ObjectUBO {
+// Per-draw push constants.
+layout(push_constant) uniform DrawData {
     mat4 model;       // offset 0
     vec4 color;       // offset 64  xyz = linear albedo tint, w = alpha
     vec4 material;    // offset 80  x = shininess, y = specular intensity
@@ -21,7 +21,7 @@ layout(set = 1, binding = 0) uniform ObjectUBO {
 // Combined image sampler (texture + sampler bound together). Color textures are
 // uploaded as *_SRGB formats, so `texture()` returns linear-light values that
 // the hardware has already decoded from sRGB.
-layout(set = 1, binding = 1) uniform sampler2D tex;
+layout(set = 1, binding = 0) uniform sampler2D tex;
 
 layout(location = 0) in vec3 fragPos;
 layout(location = 1) in vec3 fragNormal;
@@ -40,11 +40,8 @@ vec3 linearToSrgb(vec3 c) {
     return mix(hi, lo, vec3(lessThanEqual(c, vec3(0.0031308))));
 }
 
+layout(constant_id = 0) const bool hardwareSRGB = false;
 void main() {
-    if (object.material.w > 0.5) {
-        outColor = vec4(fragTint, 1.0);
-        return;
-    }
     vec3 N = normalize(fragNormal);
     vec3 L = normalize(scene.lightDir.xyz);
     vec3 V = normalize(scene.viewPos.xyz - fragPos);
@@ -76,5 +73,5 @@ void main() {
     }
 
     // Encode linear -> sRGB for the UNORM color target / display.
-    outColor = vec4(linearToSrgb(rgb), object.color.w * texColor.a);
+    outColor = vec4(hardwareSRGB ? rgb : linearToSrgb(rgb), object.color.w * texColor.a);
 }

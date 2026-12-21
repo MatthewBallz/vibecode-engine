@@ -1,6 +1,6 @@
 #include "Editor.h"
-#include "Hud.h"
-#include <GLFW/glfw3.h>
+#include <imgui.h>
+#include <imgui_impl_sdl3.h>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -10,16 +10,31 @@
 namespace vkeng {
 namespace {
 using V = glm::vec3;
-Editor &editor(GLFWwindow *w) { return *static_cast<Editor *>(glfwGetWindowUserPointer(w)); }
-constexpr int slots = 12;
+constexpr int legacySlots = 12;
+constexpr size_t maxItems = figureCount + 2048;
 constexpr char sceneFile[] = "gallery.vks";
 // Older galleries stored the primitive slots immediately after the first four figures.
 bool readGallery(std::istream &in, Layout &next) {
-    if (readLayout(in, next)) return true;
+    std::string magic;
+    int version;
+    size_t count;
+    if (!(in >> magic >> version >> count) || magic != "VKGALLERY" || version != 1)
+        return false;
+    if (count != 4 + legacySlots) {
+        if (count < figureCount + legacySlots || count > maxItems || count % 2)
+            return false;
+        Layout loaded(count);
+        in.seekg(0);
+        if (!readLayout(in, loaded))
+            return false;
+        next.swap(loaded);
+        return true;
+    }
     in.clear();
     in.seekg(0);
-    Layout legacy(4 + slots);
-    if (!readLayout(in, legacy)) return false;
+    Layout legacy(4 + legacySlots);
+    if (!readLayout(in, legacy))
+        return false;
     for (int i : {2, 3}) {
         V oldCenter(i == 2 ? 1.83f : -1.83f, .42f, -.41f);
         if (glm::distance(legacy[i].position, oldCenter) < .0001f)
@@ -29,22 +44,17 @@ bool readGallery(std::istream &in, Layout &next) {
     std::copy(legacy.begin() + 4, legacy.end(), next.begin() + figureCount);
     return true;
 }
-std::string number(float n) {
-    char buf[32];
-    std::snprintf(buf, sizeof buf, "%.2f", n);
-    return buf;
-}
 } // namespace
 Editor::Editor(Engine &e, const GalleryActors &actors)
     : engine(e), cam(e.camera()), home(cam), meshes(actors.begin(), actors.end()),
-      names{"COBALT", "EMBER", "ORBIT", "MATCHPOINT", "PIP", "RELAY"} {
+      names{"COBALT", "EMBER", "ORBIT", "MATCHPOINT", "FRONT LEFT", "RELAY"} {
     for (auto m : meshes) {
         auto mat = m->model();
         layout.push_back(
             {V(mat[3]), glm::degrees(std::atan2(mat[2].x, mat[2].z)), glm::length(V(mat[0])), true});
     }
-    // A small fixed pool keeps GPU allocations out of interactive edits.
-    for (int i = 0; i < slots; i++) {
+    // Geometry is immutable after upload. New objects only need instance data.
+    for (int i = 0; i < 2; i++) {
         std::vector<Vertex> v;
         std::vector<uint32_t> idx;
         if (i % 2)
@@ -59,8 +69,8 @@ Editor::Editor(Engine &e, const GalleryActors &actors)
         m->setColor(i % 2 ? glm::vec4(.16f, .56f, 1, 1) : glm::vec4(1, .34f, .09f, 1));
         meshes.push_back(m);
         names.push_back((i % 2 ? "SPHERE " : "BOX ") + std::to_string(1 + i / 2));
-        layout.push_back({{}, 0, .65f, false});
     }
+    layout.resize(figureCount + legacySlots, Pose{{}, 0, .65f, false});
     initial = layout;
     sync();
 }
@@ -69,12 +79,19 @@ void Editor::message(std::string s) {
     noticeTime = 2;
 }
 void Editor::sync() {
+    while (meshes.size() < layout.size()) {
+        size_t slot = meshes.size() - figureCount;
+        meshes.push_back(engine.instance(*meshes[figureCount + slot % 2]));
+        names.push_back((slot % 2 ? "SPHERE " : "BOX ") + std::to_string(1 + slot / 2));
+    }
+    for (size_t i = layout.size(); i < meshes.size(); ++i)
+        meshes[i]->setVisible(false);
     for (size_t i = 0; i < layout.size(); i++) {
         auto m = meshes[i];
         m->setVisible(layout[i].visible);
         m->setModel(layout[i].matrix());
     }
-    if (selected >= 0 && !layout[selected].visible)
+    if (selected >= 0 && (size_t(selected) >= layout.size() || !layout[selected].visible))
         selected = -1;
 }
 void Editor::checkpoint() {
@@ -95,10 +112,9 @@ void Editor::capture(bool enabled) {
     left = pan = dragged = false;
     if (!window)
         return;
-    glfwSetInputMode(window, GLFW_CURSOR, enabled ? GLFW_CURSOR_DISABLED : GLFW_CURSOR_NORMAL);
-    double x, y;
-    glfwGetCursorPos(window, &x, &y);
-    mouse = {x, y};
+    if (!SDL_SetWindowRelativeMouseMode(window, enabled))
+        message(SDL_GetError());
+    SDL_GetMouseState(&mouse.x, &mouse.y);
 }
 void Editor::togglePlay() {
     if (play) {
@@ -109,12 +125,9 @@ void Editor::togglePlay() {
         capture(false);
         return;
     }
-    solids = {{{-.84f, 0, -.84f}, {.84f, .12f, .84f}},
-              {{-2.87f, 0, -.9f}, {-1.89f, .42f, .08f}},
-              {{1.89f, 0, -.9f}, {2.87f, .42f, .08f}},
-              {{-1.48f, 0, .32f}, {-.80f, .167f, 1.f}},
-              {{.80f, 0, .32f}, {1.48f, .167f, 1.f}},
-              {{1.67f, 1.64f, -1.45f}, {3.16f, 2.53f, -1.29f}}};
+    solids = {{{-.84f, 0, -.84f}, {.84f, .12f, .84f}}, {{-2.87f, 0, -.9f}, {-1.89f, .42f, .08f}},
+              {{1.89f, 0, -.9f}, {2.87f, .42f, .08f}}, {{-1.48f, 0, .32f}, {-.80f, .167f, 1.f}},
+              {{.80f, 0, .32f}, {1.48f, .167f, 1.f}},  {{1.67f, 1.64f, -1.45f}, {3.16f, 2.53f, -1.29f}}};
     for (size_t i = 0; i < layout.size(); ++i)
         if (layout[i].visible)
             solids.push_back(meshes[i]->bounds().transformed(layout[i].matrix()));
@@ -189,22 +202,26 @@ void Editor::simulate() {
     }
 }
 void Editor::spawn(bool sphere) {
-    for (size_t i = figureCount + int(sphere); i < layout.size(); i += 2)
-        if (!layout[i].visible) {
-            checkpoint();
-            auto p = cam.eyePosition() + cam.forward() * 2.5f;
-            p.y = std::max(0.f, p.y - .325f);
-            layout[i] = {glm::clamp(p, V(-99), V(99)), 0, .65f, true};
-            selected = int(i);
-            sync();
-            return;
-        }
-    message("ALL SLOTS USED");
+    size_t i = figureCount + int(sphere);
+    while (i < layout.size() && layout[i].visible)
+        i += 2;
+    if (i >= maxItems) {
+        message("OBJECT LIMIT REACHED");
+        return;
+    }
+    checkpoint();
+    if (i >= layout.size())
+        layout.resize(layout.size() + 2, Pose{{}, 0, .65f, false});
+    auto p = cam.eyePosition() + cam.forward() * 2.5f;
+    p.y = std::max(0.f, p.y - .325f);
+    layout[i] = {glm::clamp(p, V(-99), V(99)), 0, .65f, true};
+    selected = int(i);
+    sync();
 }
 int Editor::pick(V dir) const {
     float nearest = 1e6f;
     int result = -1;
-    for (size_t i = 0; i < meshes.size(); i++)
+    for (size_t i = 0; i < layout.size(); i++)
         if (layout[i].visible) {
             auto inv = glm::inverse(layout[i].matrix());
             float t = meshes[i]->bounds().hit(inv * glm::vec4(cam.eyePosition(), 1), inv * glm::vec4(dir, 0));
@@ -217,7 +234,7 @@ int Editor::pick(V dir) const {
 }
 V Editor::mouseRay() const {
     int w, h;
-    glfwGetWindowSize(window, &w, &h);
+    SDL_GetWindowSize(window, &w, &h);
     if (w <= 0 || h <= 0)
         return cam.forward();
     return cam.ray(2 * mouse.x / w - 1, 2 * mouse.y / h - 1, float(w) / h);
@@ -225,25 +242,25 @@ V Editor::mouseRay() const {
 void Editor::button(int b, int action, int mods) {
     if (play)
         return;
-    bool down = action == GLFW_PRESS;
-    if (b == GLFW_MOUSE_BUTTON_RIGHT) {
+    bool down = action == 1;
+    if (b == SDL_BUTTON_RIGHT) {
         fly = down;
         capture(fly);
         return;
     }
     if (fly)
         return;
-    if (b == GLFW_MOUSE_BUTTON_MIDDLE) {
+    if (b == SDL_BUTTON_MIDDLE) {
         pan = down;
         return;
     }
-    if (b != GLFW_MOUSE_BUTTON_LEFT)
+    if (b != SDL_BUTTON_LEFT)
         return;
     if (down) {
         left = true;
         start = mouse;
         dragged = false;
-        if (mods & GLFW_MOD_SHIFT) {
+        if (mods & SDL_KMOD_SHIFT) {
             selected = pick(mouseRay());
             if (selected >= 0) {
                 auto p = layout[selected].position;
@@ -267,9 +284,7 @@ void Editor::button(int b, int action, int mods) {
 void Editor::cursor(glm::vec2 pos) {
     auto d = pos - mouse;
     mouse = pos;
-    if (fly || play)
-        cam.look(d.x * .135f, d.y * .135f);
-    else if (pan)
+    if (pan)
         cam.move((-cam.right() * d.x + glm::cross(cam.right(), cam.forward()) * d.y) * cam.distance() *
                  .0012f);
     else if (left && dragged && selected >= 0) {
@@ -285,18 +300,18 @@ void Editor::cursor(glm::vec2 pos) {
         cam.orbit(d.x * .25f, d.y * .25f);
 }
 void Editor::key(int k, int mods) {
-    bool ctrl = mods & GLFW_MOD_CONTROL;
-    if (k == GLFW_KEY_F1) {
+    bool ctrl = mods & SDL_KMOD_CTRL;
+    if (k == SDL_SCANCODE_F1) {
         help = !help;
         hud = true;
         return;
     }
-    if (k == GLFW_KEY_H) {
+    if (k == SDL_SCANCODE_H) {
         hud = !hud;
         help = false;
         return;
     }
-    if (k == GLFW_KEY_ESCAPE) {
+    if (k == SDL_SCANCODE_ESCAPE) {
         if (help)
             help = false;
         else if (play)
@@ -305,31 +320,31 @@ void Editor::key(int k, int mods) {
             fly = false;
             capture(false);
         } else if (window)
-            glfwSetWindowShouldClose(window, 1);
+            quitting = true;
         return;
     }
-    if (k == GLFW_KEY_TAB) {
+    if (k == SDL_SCANCODE_TAB) {
         togglePlay();
         return;
     }
     if (play) {
-        if (k == GLFW_KEY_SPACE)
+        if (k == SDL_SCANCODE_SPACE)
             jump = true;
-        if (k == GLFW_KEY_E)
+        if (k == SDL_SCANCODE_E)
             push();
         return;
     }
     if (dragged)
         return;
-    if (ctrl && k == GLFW_KEY_Z) {
+    if (ctrl && k == SDL_SCANCODE_Z) {
         restore(undo, redo);
         return;
     }
-    if (ctrl && k == GLFW_KEY_Y) {
+    if (ctrl && k == SDL_SCANCODE_Y) {
         restore(redo, undo);
         return;
     }
-    if (k == GLFW_KEY_F5) {
+    if (k == SDL_SCANCODE_F5) {
         constexpr char temp[] = "gallery.vks.tmp";
         std::ofstream out(temp);
         writeLayout(out, layout);
@@ -340,7 +355,7 @@ void Editor::key(int k, int mods) {
         message(out && !error ? "SCENE SAVED" : "SAVE FAILED");
         return;
     }
-    if (k == GLFW_KEY_F9) {
+    if (k == SDL_SCANCODE_F9) {
         std::ifstream in(sceneFile);
         Layout next = initial;
         if (!readGallery(in, next)) {
@@ -353,68 +368,68 @@ void Editor::key(int k, int mods) {
         message("SCENE LOADED");
         return;
     }
-    if (k == GLFW_KEY_HOME) {
+    if (k == SDL_SCANCODE_HOME) {
         cam = home;
         selected = -1;
         return;
     }
-    if (k == GLFW_KEY_BACKSPACE) {
+    if (k == SDL_SCANCODE_BACKSPACE) {
         checkpoint();
         layout = initial;
         sync();
         return;
     }
-    if (k == GLFW_KEY_B || k == GLFW_KEY_N) {
-        spawn(k == GLFW_KEY_N);
+    if (k == SDL_SCANCODE_B || k == SDL_SCANCODE_N) {
+        spawn(k == SDL_SCANCODE_N);
         return;
     }
-    if (k >= GLFW_KEY_1 && k < GLFW_KEY_1 + figureCount) {
-        int i = k - GLFW_KEY_1;
+    if (k >= SDL_SCANCODE_1 && k < SDL_SCANCODE_1 + figureCount) {
+        int i = k - SDL_SCANCODE_1;
         selected = layout[i].visible ? i : -1;
         return;
     }
     if (selected < 0)
         return;
     auto &p = layout[selected];
-    float step = (mods & GLFW_MOD_SHIFT) ? .25f : .05f;
-    if (k == GLFW_KEY_F) {
+    float step = (mods & SDL_KMOD_SHIFT) ? .25f : .05f;
+    if (k == SDL_SCANCODE_F) {
         auto b = meshes[selected]->bounds().transformed(p.matrix());
         cam = Camera((b.lo + b.hi) * .5f, glm::length(b.hi - b.lo) * 1.25f, cam.yaw(), cam.pitch(), 46);
         return;
     }
     auto next = p;
     switch (k) {
-    case GLFW_KEY_DELETE:
+    case SDL_SCANCODE_DELETE:
         next.visible = false;
         break;
-    case GLFW_KEY_LEFT:
+    case SDL_SCANCODE_LEFT:
         next.position.x -= step;
         break;
-    case GLFW_KEY_RIGHT:
+    case SDL_SCANCODE_RIGHT:
         next.position.x += step;
         break;
-    case GLFW_KEY_UP:
+    case SDL_SCANCODE_UP:
         next.position.z -= step;
         break;
-    case GLFW_KEY_DOWN:
+    case SDL_SCANCODE_DOWN:
         next.position.z += step;
         break;
-    case GLFW_KEY_PAGE_UP:
+    case SDL_SCANCODE_PAGEUP:
         next.position.y += step;
         break;
-    case GLFW_KEY_PAGE_DOWN:
+    case SDL_SCANCODE_PAGEDOWN:
         next.position.y -= step;
         break;
-    case GLFW_KEY_R:
-        next.yaw = std::remainder(next.yaw + ((mods & GLFW_MOD_SHIFT) ? -15 : 15), 360.f);
+    case SDL_SCANCODE_R:
+        next.yaw = std::remainder(next.yaw + ((mods & SDL_KMOD_SHIFT) ? -15 : 15), 360.f);
         break;
-    case GLFW_KEY_EQUAL:
+    case SDL_SCANCODE_EQUALS:
         next.scale *= 1.1f;
         break;
-    case GLFW_KEY_MINUS:
+    case SDL_SCANCODE_MINUS:
         next.scale /= 1.1f;
         break;
-    case GLFW_KEY_G:
+    case SDL_SCANCODE_G:
         next.position.y = -meshes[selected]->bounds().lo.y * p.scale;
         break;
     default:
@@ -426,50 +441,74 @@ void Editor::key(int k, int mods) {
     p = next;
     sync();
 }
-void Editor::attach(GLFWwindow *w) {
-    window = w;
-    glfwSetWindowUserPointer(w, this);
-    glfwSetFramebufferSizeCallback(w,
-                                   [](GLFWwindow *w, int, int) { editor(w).engine.onFramebufferResize(); });
-    glfwSetKeyCallback(w, [](GLFWwindow *w, int k, int, int action, int mods) {
-        bool repeat = (k >= GLFW_KEY_RIGHT && k <= GLFW_KEY_PAGE_DOWN) || k == GLFW_KEY_MINUS ||
-                      k == GLFW_KEY_EQUAL || k == GLFW_KEY_R;
-        if (action == GLFW_PRESS || (action == GLFW_REPEAT && repeat))
-            editor(w).key(k, mods);
-    });
-    glfwSetWindowFocusCallback(w, [](GLFWwindow *w, int focused) {
-        if (!focused) {
-            auto &e = editor(w);
-            if (e.play)
-                e.togglePlay();
-            e.fly = false;
-            e.capture(false);
+void Editor::event(const SDL_Event &ev) {
+    if (ImGui::GetCurrentContext())
+        ImGui_ImplSDL3_ProcessEvent(&ev);
+    const bool mouseUI = ImGui::GetCurrentContext() && ImGui::GetIO().WantCaptureMouse && !fly && !play;
+    switch (ev.type) {
+    case SDL_EVENT_QUIT:
+    case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
+        quitting = true;
+        break;
+    case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
+        engine.resize();
+        break;
+    case SDL_EVENT_WINDOW_FOCUS_LOST:
+        if (play)
+            togglePlay();
+        fly = false;
+        capture(false);
+        break;
+    case SDL_EVENT_KEY_DOWN: {
+        if (ImGui::GetCurrentContext() && ImGui::GetIO().WantTextInput)
+            break;
+        auto k = ev.key.scancode;
+        bool repeat = (k >= SDL_SCANCODE_RIGHT && k <= SDL_SCANCODE_UP) || k == SDL_SCANCODE_PAGEUP ||
+                      k == SDL_SCANCODE_PAGEDOWN || k == SDL_SCANCODE_MINUS || k == SDL_SCANCODE_EQUALS ||
+                      k == SDL_SCANCODE_R;
+        if (!ev.key.repeat || repeat)
+            key(k, ev.key.mod);
+        break;
+    }
+    case SDL_EVENT_MOUSE_MOTION:
+        if (fly || play)
+            cam.look(.135f * ev.motion.xrel, .135f * ev.motion.yrel);
+        else if (!mouseUI || left || pan)
+            cursor({ev.motion.x, ev.motion.y});
+        break;
+    case SDL_EVENT_MOUSE_BUTTON_DOWN:
+    case SDL_EVENT_MOUSE_BUTTON_UP:
+        if (!mouseUI || ev.type == SDL_EVENT_MOUSE_BUTTON_UP) {
+            mouse = {ev.button.x, ev.button.y};
+            button(ev.button.button, ev.button.down, SDL_GetModState());
         }
-    });
-    glfwSetCursorPosCallback(w, [](GLFWwindow *w, double x, double y) { editor(w).cursor({x, y}); });
-    glfwSetMouseButtonCallback(w,
-                               [](GLFWwindow *w, int b, int a, int mods) { editor(w).button(b, a, mods); });
-    glfwSetScrollCallback(w, [](GLFWwindow *w, double, double y) {
-        auto &e = editor(w);
-        if (e.fly)
-            e.speed = glm::clamp(e.speed * std::pow(1.2f, float(y)), .15f, 32.f);
-        else if (!e.play)
-            e.cam.zoom(float(y) * .1f);
-    });
-    capture(false);
+        break;
+    case SDL_EVENT_MOUSE_WHEEL:
+        if (!mouseUI) {
+            float delta = ev.wheel.y * (ev.wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -1.f : 1.f);
+            if (fly)
+                speed = glm::clamp(speed * std::pow(1.2f, delta), .15f, 32.f);
+            else if (!play)
+                cam.zoom(delta * .1f);
+        }
+        break;
+    }
 }
 void Editor::update(float dt) {
     dt = glm::clamp(dt, 0.f, .1f);
-    auto down = [&](int k) { return window && glfwGetKey(window, k) == GLFW_PRESS; };
+    engine.beginUI(dt);
+    auto down = [&](int k) {
+        return window && !ImGui::GetIO().WantTextInput && SDL_GetKeyboardState(nullptr)[k];
+    };
     auto forward = cam.forward();
     if (play)
         forward = glm::normalize(V(forward.x, 0, forward.z));
-    V dir = forward * float(down(GLFW_KEY_W) - down(GLFW_KEY_S)) +
-            cam.right() * float(down(GLFW_KEY_D) - down(GLFW_KEY_A));
+    V dir = forward * float(down(SDL_SCANCODE_W) - down(SDL_SCANCODE_S)) +
+            cam.right() * float(down(SDL_SCANCODE_D) - down(SDL_SCANCODE_A));
     if (!play)
-        dir.y += down(GLFW_KEY_E) - down(GLFW_KEY_Q);
+        dir.y += down(SDL_SCANCODE_E) - down(SDL_SCANCODE_Q);
     dir /= std::max(1.f, glm::length(dir));
-    bool sprint = down(GLFW_KEY_LEFT_SHIFT) || down(GLFW_KEY_RIGHT_SHIFT);
+    bool sprint = down(SDL_SCANCODE_LSHIFT) || down(SDL_SCANCODE_RSHIFT);
     if (play) {
         accumulator += dt;
         while (accumulator >= Player::step) {
@@ -479,7 +518,7 @@ void Editor::update(float dt) {
             jump = false;
         }
         cam.move(player.feet + V(0, 1.58f, 0) - cam.eyePosition());
-    } else if (!down(GLFW_KEY_LEFT_CONTROL) && !down(GLFW_KEY_RIGHT_CONTROL))
+    } else if (!down(SDL_SCANCODE_LCTRL) && !down(SDL_SCANCODE_RCTRL))
         cam.move(dir * (speed * dt * (sprint ? 3 : 1)));
     elapsed += dt;
     frames++;
@@ -489,35 +528,87 @@ void Editor::update(float dt) {
         elapsed = 0;
         frames = 0;
     }
-    int w = engine.width(), h = engine.height();
-    if (window)
-        glfwGetFramebufferSize(window, &w, &h);
-    if (w > 0 && h > 0)
-        overlay(w, h);
+    overlay();
+    ImGui::Render();
 }
-void Editor::overlay(int w, int h) {
-    if (!hud) {
-        engine.setOverlay({});
+void Editor::overlay() {
+    if (!hud)
         return;
-    }
-    Hud ui(w, h);
-    float p = ui.pixel;
-    auto row = [&](float y, std::string s, V color = Hud::textColor) {
-        ui.rect(6 * p, y, (help && y >= 51 * p && y < h - 20 * p ? 282.f : float(s.size() * 6 + 10)) * p,
-                13 * p, Hud::dark);
-        ui.text(11 * p, y + 3 * p, s, color);
-    };
-    std::string mode = play ? "PLAY" : fly ? "FLY" : "EDIT";
-    row(6 * p, mode + "   " + (fps ? std::to_string(fps) + " FPS" : "VKENGINE") + "   F1 HELP", Hud::accent);
+    auto &io = ImGui::GetIO();
+    int w = int(io.DisplaySize.x), h = int(io.DisplaySize.y);
+    if (w < 1 || h < 1)
+        return;
+    auto &style = ImGui::GetStyle();
+    style.FontScaleMain = std::clamp(float(h) / 850.f, 1.f, 2.f);
+    style.WindowRounding = 7;
+    style.FrameRounding = 4;
+    style.WindowBorderSize = 0;
+    style.Colors[ImGuiCol_WindowBg] = {.045f, .063f, .105f, .94f};
+    style.Colors[ImGuiCol_Button] = {.10f, .25f, .37f, 1};
+    auto *out = ImGui::GetBackgroundDrawList();
+    const auto cyan = IM_COL32(75, 218, 247, 255);
+    ImGui::SetNextWindowPos({12, 12});
+    auto flags =
+        ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoSavedSettings;
+    if (play || fly)
+        flags |= ImGuiWindowFlags_NoInputs;
+    ImGui::Begin("Gallery", nullptr, flags);
+    ImGui::TextColored({.3f, .85f, .97f, 1}, "%s   /   %d FPS   /   F1 Help",
+                       play  ? "PLAY"
+                       : fly ? "FLY"
+                             : "EDIT",
+                       fps);
     if (play || fly) {
-        ui.rect(w * .5f - 4 * p, h * .5f - p / 2, 8 * p, p, Hud::accent, 0);
-        ui.rect(w * .5f - p / 2, h * .5f - 4 * p, p, 8 * p, Hud::accent, 0);
+        out->AddLine({w * .5f - 7, h * .5f}, {w * .5f + 7, h * .5f}, cyan, 2);
+        out->AddLine({w * .5f, h * .5f - 7}, {w * .5f, h * .5f + 7}, cyan, 2);
+        ImGui::TextUnformatted(play ? "E Push    Space Jump    Tab Edit" : "Wheel Speed    Q/E Height");
+    } else {
+        if (ImGui::Button("Play [Tab]")) {
+            togglePlay();
+            ImGui::End();
+            return;
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("+ Box"))
+            spawn(false);
+        ImGui::SameLine();
+        if (ImGui::Button("+ Ball"))
+            spawn(true);
+        if (ImGui::Button("Save"))
+            key(SDL_SCANCODE_F5, 0);
+        ImGui::SameLine();
+        if (ImGui::Button("Load"))
+            key(SDL_SCANCODE_F9, 0);
+        ImGui::SameLine();
+        if (ImGui::Button("Undo"))
+            restore(undo, redo);
+        ImGui::SameLine();
+        if (ImGui::Button("Redo"))
+            restore(redo, undo);
     }
     if (!play && selected >= 0) {
         auto &a = layout[selected];
-        row(20 * p, names[selected] + "   YAW " + number(a.yaw) + "   SCALE " + number(a.scale));
-        row(33 * p,
-            "XYZ  " + number(a.position.x) + "  " + number(a.position.y) + "  " + number(a.position.z));
+        ImGui::SeparatorText(names[selected].c_str());
+        Pose edit = a;
+        ImGui::PushItemWidth(14 * ImGui::GetFontSize());
+        auto apply = [&](bool changed) {
+            if (ImGui::IsItemActivated())
+                checkpoint();
+            if (changed) {
+                a = edit;
+                sync();
+            }
+        };
+        apply(ImGui::DragFloat3("XYZ", &edit.position.x, .01f, -100, 100, "%.2f",
+                                ImGuiSliderFlags_AlwaysClamp));
+        apply(ImGui::DragFloat("Yaw", &edit.yaw, .5f, -360, 360, "%.1f", ImGuiSliderFlags_AlwaysClamp));
+        apply(ImGui::DragFloat("Scale", &edit.scale, .002f, .05f, 5.f, "%.3f", ImGuiSliderFlags_AlwaysClamp));
+        ImGui::PopItemWidth();
+        if (ImGui::Button("Focus"))
+            key(SDL_SCANCODE_F, 0);
+        ImGui::SameLine();
+        if (ImGui::Button("Floor"))
+            key(SDL_SCANCODE_G, 0);
         auto b = meshes[selected]->bounds().transformed(a.matrix());
         auto m = cam.projectionMatrix(float(w) / h) * cam.viewMatrix();
         glm::vec2 lo(w, h), hi(0);
@@ -533,32 +624,23 @@ void Editor::overlay(int w, int h) {
             lo = glm::min(lo, pt);
             hi = glm::max(hi, pt);
         }
-        if (front)
-            for (int x : {-1, 1})
-                for (int y : {-1, 1}) {
-                    auto a = x > 0 ? lo.x : hi.x, b = y > 0 ? lo.y : hi.y;
-                    ui.rect(a, b, 9 * p * x, p * y, Hud::accent, .002f);
-                    ui.rect(a, b, p * x, 9 * p * y, Hud::accent, .002f);
-                }
+        if (front && lo.x < hi.x && lo.y < hi.y)
+            out->AddRect({lo.x, lo.y}, {hi.x, hi.y}, cyan, 5, 0, 1.5f);
+        ImGui::SameLine();
+        if (ImGui::Button("Delete"))
+            key(SDL_SCANCODE_DELETE, 0);
     }
     if (help) {
-        float y = 51 * p;
-        for (auto line : {"TAB  PLAY / EDIT     H  HIDE HUD", "PLAY  E PUSH BOX OR SPHERE",
-                          "WASD  MOVE    SHIFT  RUN    SPACE  JUMP", "RMB  LOOK     Q/E  DOWN/UP    MMB  PAN",
-                          "LMB  SELECT / ORBIT    WHEEL  ZOOM", "SHIFT DRAG  MOVE     1-6 SELECT    F FOCUS",
-                          "ARROWS  XZ    PGUP/DN  Y    G  FLOOR",
-                          "R  ROTATE    SHIFT R  REVERSE    -/+  SIZE", "B  BOX    N  SPHERE    DEL  REMOVE",
-                          "CTRL Z/Y  UNDO/REDO   BACKSPACE  RESET", "F5  SAVE    F9  LOAD    HOME  CAMERA"}) {
-            row(y, line);
-            y += 13 * p;
-        }
+        ImGui::SeparatorText("Controls");
+        ImGui::TextUnformatted(
+            "WASD Move   Shift Run   Q/E Height\nRMB Look   MMB Pan   Wheel Zoom\nLMB Select / orbit   Shift "
+            "drag Move\n1-6 Select   F Focus   Home Reset camera\nArrows XZ   PgUp/Dn Y   R Rotate   +/- "
+            "Scale\nB Box   N Ball   Del Hide   Backspace Reset\nCtrl Z/Y Undo/redo   F5/F9 Save/load\nH "
+            "Hide UI   Esc Back/quit");
     }
     if (noticeTime > 0)
-        row(h - 20 * p, notice, Hud::accent);
-    else if (!help)
-        row(h - 20 * p,
-            play ? "WASD MOVE   SPACE JUMP   E PUSH   TAB EDIT" : "RMB LOOK   WASD MOVE   TAB PLAY");
-    engine.setOverlay(ui.vertices);
+        ImGui::TextUnformatted(notice.c_str());
+    ImGui::End();
 }
 void Editor::selfCheck() {
     auto require = [](bool ok) {
@@ -566,7 +648,7 @@ void Editor::selfCheck() {
             throw std::runtime_error("Editor self-check failed");
     };
     cam = Camera({0, 1.18f, 0}, 4.24f, 90.f, 3.5f, 44.f);
-    Layout legacy(4 + slots), migrated = initial;
+    Layout legacy(4 + legacySlots), migrated = initial;
     legacy[2].position = {1.83f, .42f, -.41f};
     legacy[3].position = {-1.25f, .5f, 0};
     legacy[4].position = {1, 2, 3};
@@ -575,42 +657,57 @@ void Editor::selfCheck() {
     require(readGallery(save, migrated));
     require(migrated[2].position == initial[2].position && migrated[3] == legacy[3]);
     require(migrated[4] == initial[4] && migrated[5] == initial[5] && migrated[figureCount] == legacy[4]);
-    key(GLFW_KEY_5, 0);
+    key(SDL_SCANCODE_5, 0);
     require(selected == 4);
-    key(GLFW_KEY_6, 0);
+    key(SDL_SCANCODE_6, 0);
     require(selected == 5);
-    key(GLFW_KEY_B, 0);
+    key(SDL_SCANCODE_B, 0);
     require(selected == figureCount && pick(cam.forward()) == figureCount);
     auto before = layout;
-    key(GLFW_KEY_RIGHT, 0);
+    key(SDL_SCANCODE_RIGHT, 0);
     require(layout != before);
-    key(GLFW_KEY_Z, GLFW_MOD_CONTROL);
+    key(SDL_SCANCODE_Z, SDL_KMOD_CTRL);
     require(layout == before);
-    key(GLFW_KEY_Y, GLFW_MOD_CONTROL);
+    key(SDL_SCANCODE_Y, SDL_KMOD_CTRL);
     require(layout != before);
-    key(GLFW_KEY_DELETE, 0);
+    key(SDL_SCANCODE_DELETE, 0);
     require(!layout[figureCount].visible);
-    key(GLFW_KEY_N, 0);
+    key(SDL_SCANCODE_N, 0);
     auto saved = layout;
-    key(GLFW_KEY_TAB, 0);
+    key(SDL_SCANCODE_TAB, 0);
     require(play);
-    key(GLFW_KEY_SPACE, 0);
+    key(SDL_SCANCODE_SPACE, 0);
     update(.05f);
     require(player.feet.y > 0);
     require(layout[figureCount + 1].position.y < saved[figureCount + 1].position.y);
     auto target = layout[figureCount + 1].position + V(0, .325f, 0);
     auto aim = target - cam.eyePosition();
     cam.look(0, glm::degrees(std::atan2(-aim.y, -aim.z)));
-    key(GLFW_KEY_E, 0);
+    key(SDL_SCANCODE_E, 0);
     require(velocity[figureCount + 1].z < -1);
-    engine.renderHeadlessFrame();
-    key(GLFW_KEY_TAB, 0);
+    engine.render();
+    key(SDL_SCANCODE_TAB, 0);
     require(!play && layout == saved);
-    key(GLFW_KEY_BACKSPACE, 0);
+    key(SDL_SCANCODE_BACKSPACE, 0);
     require(layout == initial);
+    for (int i = 0; i < 8; i++)
+        spawn(false);
+    require(selected == figureCount + 14);
+    std::stringstream extended;
+    writeLayout(extended, layout);
+    Layout loaded = initial;
+    require(readGallery(extended, loaded) && loaded == layout);
+    restore(undo, redo);
+    require(selected == -1 && layout.size() == figureCount + 14);
+    restore(redo, undo);
+    require(layout == loaded);
+    key(SDL_SCANCODE_BACKSPACE, 0);
+    require(layout == initial);
+    std::stringstream excessive("VKGALLERY 1 4000000000");
+    require(!readGallery(excessive, loaded) && loaded != initial);
     cam = home;
-    key(GLFW_KEY_3, 0);
-    key(GLFW_KEY_F1, 0);
+    key(SDL_SCANCODE_3, 0);
+    key(SDL_SCANCODE_F1, 0);
     update(.016f);
 }
 } // namespace vkeng

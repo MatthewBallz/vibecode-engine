@@ -1,7 +1,10 @@
 #include "Engine.h"
 #include "DemoScene.h"
 #include "Editor.h"
-#include <GLFW/glfw3.h>
+#include <SDL3/SDL.h>
+#include <miniaudio.h>
+#include <charconv>
+#include <memory>
 #include <cstdint>
 #include <cstdlib>
 #include <fstream>
@@ -9,13 +12,11 @@
 #include <string>
 #include <vector>
 
-// Exactly one TU defines the stb_image_write implementation (for PNG output).
-#define STB_IMAGE_WRITE_IMPLEMENTATION
 #include "stb_image_write.h"
 
 namespace {
 
-bool fileExists(const std::string& path) {
+bool fileExists(const std::string &path) {
     std::ifstream f(path);
     return f.good();
 }
@@ -24,18 +25,21 @@ bool fileExists(const std::string& path) {
 // build-time asset dir is tried, then the CWD-relative path. Because the image
 // is read from disk at startup, replacing the file and re-running picks up the
 // change with no recompilation.
-std::string resolvePhotoPath(const std::string& cliArg) {
-    if (!cliArg.empty()) return cliArg;
+std::string resolvePhotoPath(const std::string &cliArg) {
+    if (!cliArg.empty())
+        return cliArg;
     const std::string baked = std::string(VKENGINE_ASSET_DIR) + "/textures/andrey.png";
-    if (fileExists(baked)) return baked;
-    const char* rel = "assets/textures/andrey.png";
-    if (fileExists(rel)) return rel;
+    if (fileExists(baked))
+        return baked;
+    const char *rel = "assets/textures/andrey.png";
+    if (fileExists(rel))
+        return rel;
     return baked; // missing -> DemoScene warns and skips the picture
 }
 
-void writePPM(const std::string& path, uint32_t w, uint32_t h, const std::vector<uint8_t>& bgra) {
+void writePPM(const std::string &path, uint32_t w, uint32_t h, std::span<const uint8_t> bgra) {
     std::ofstream f(path, std::ios::binary);
-    if (!f) { std::cerr << "[demo] cannot write " << path << "\n"; return; }
+    f.exceptions(std::ios::failbit | std::ios::badbit);
     f << "P6\n" << w << " " << h << "\n255\n";
     for (size_t i = 0; i < bgra.size(); i += 4) {
         f.put(static_cast<char>(bgra[i + 2])); // R
@@ -46,9 +50,12 @@ void writePPM(const std::string& path, uint32_t w, uint32_t h, const std::vector
 
 // headlessPixels_ are BGRA (the offscreen target is B8G8R8A8). Emit PNG (via
 // stb, RGBA) or PPM depending on the output extension.
-void writeImage(const std::string& path, uint32_t w, uint32_t h, const std::vector<uint8_t>& bgra) {
+void writeImage(const std::string &path, uint32_t w, uint32_t h, std::span<const uint8_t> bgra) {
     const bool ppm = path.size() >= 4 && path.compare(path.size() - 4, 4, ".ppm") == 0;
-    if (ppm) { writePPM(path, w, h, bgra); return; }
+    if (ppm) {
+        writePPM(path, w, h, bgra);
+        return;
+    }
 
     std::vector<uint8_t> rgba(bgra.size());
     for (size_t i = 0; i < bgra.size(); i += 4) {
@@ -57,14 +64,39 @@ void writeImage(const std::string& path, uint32_t w, uint32_t h, const std::vect
         rgba[i + 2] = bgra[i + 0];
         rgba[i + 3] = bgra[i + 3];
     }
-    if (!stbi_write_png(path.c_str(), static_cast<int>(w), static_cast<int>(h), 4,
-                        rgba.data(), static_cast<int>(w) * 4))
-        std::cerr << "[demo] stb_image_write failed for " << path << "\n";
+    if (!stbi_write_png(path.c_str(), static_cast<int>(w), static_cast<int>(h), 4, rgba.data(),
+                        static_cast<int>(w) * 4))
+        throw std::runtime_error("Cannot write " + path);
 }
 
 } // namespace
 
-int main(int argc, char** argv) {
+struct Platform {
+    SDL_Window *window{};
+    ~Platform() {
+        if (window)
+            SDL_DestroyWindow(window);
+        SDL_Quit();
+    }
+};
+struct Audio {
+    ma_engine engine{};
+    bool initialized = false;
+    void play(const std::string &path) {
+        if (ma_engine_init(nullptr, &engine) != MA_SUCCESS)
+            throw std::runtime_error("Audio device unavailable");
+        initialized = true;
+        if (ma_engine_play_sound(&engine, path.c_str(), nullptr) != MA_SUCCESS)
+            throw std::runtime_error("Cannot play " + path);
+    }
+    ~Audio() {
+        if (initialized)
+            ma_engine_uninit(&engine);
+    }
+};
+
+int main(int argc, char **argv) try {
+    std::string audio, model;
     std::string outPath = "frame.png";
     std::string photoArg;
     std::string shaderDir;
@@ -78,28 +110,67 @@ int main(int argc, char** argv) {
 
     for (int i = 1; i < argc; i++) {
         const std::string a = argv[i];
-        auto next = [&]() -> const char* { return (i + 1 < argc) ? argv[++i] : nullptr; };
-        if (a == "--headless")          headless = true;
-        else if (a == "--editor-check") editorCheck = headless = true;
-        else if (a == "--out")        { if (auto v = next()) outPath = v; }
-        else if (a == "--width")      { if (auto v = next()) width = static_cast<uint32_t>(std::strtoul(v, nullptr, 10)); }
-        else if (a == "--height")     { if (auto v = next()) height = static_cast<uint32_t>(std::strtoul(v, nullptr, 10)); }
-        else if (a == "--frames")     { if (auto v = next()) frames = static_cast<uint32_t>(std::strtoul(v, nullptr, 10)); }
-        else if (a == "--photo")      { if (auto v = next()) photoArg = v; }
-        else if (a == "--shader-dir") { if (auto v = next()) shaderDir = v; }
-        else if (a == "--animate")    { if (auto v = next()) animDeg = std::strtod(v, nullptr); }
-        else if (a == "--close-up")   view = View::Pair;
-        else if (a == "--bird")       view = View::Bird;
-        else if (a == "--astronaut")  view = View::Astronaut;
-        else if (a == "--kitten")     view = View::Kitten;
-        else if (a == "--cyborg")     view = View::Cyborg;
-        else if (a == "--fullscreen") fullscreen = true;
-        else if (a == "--smoke-test") smokeTest = true;
+        auto next = [&]() -> std::string {
+            if (++i >= argc)
+                throw std::invalid_argument("Missing value for " + a);
+            return argv[i];
+        };
+        auto numeric = [&](auto &value) {
+            auto str = next();
+            auto [end, error] = std::from_chars(str.data(), str.data() + str.size(), value);
+            if (error != std::errc{} || end != str.data() + str.size() || !std::isfinite(double(value)))
+                throw std::invalid_argument("Invalid value for " + a);
+        };
+        if (a == "--headless")
+            headless = true;
+        else if (a == "--editor-check")
+            editorCheck = headless = true;
+        else if (a == "--out")
+            outPath = next();
+        else if (a == "--width")
+            numeric(width);
+        else if (a == "--height")
+            numeric(height);
+        else if (a == "--frames")
+            numeric(frames);
+        else if (a == "--photo")
+            photoArg = next();
+        else if (a == "--model")
+            model = next();
+        else if (a == "--audio")
+            audio = next();
+        else if (a == "--shader-dir")
+            shaderDir = next();
+        else if (a == "--animate")
+            numeric(animDeg);
+        else if (a == "--close-up")
+            view = View::Pair;
+        else if (a == "--bird")
+            view = View::Bird;
+        else if (a == "--astronaut")
+            view = View::Astronaut;
+        else if (a == "--kitten")
+            view = View::Kitten;
+        else if (a == "--cyborg")
+            view = View::Cyborg;
+        else if (a == "--fullscreen")
+            fullscreen = true;
+        else if (a == "--smoke-test")
+            smokeTest = true;
+        else
+            throw std::invalid_argument("Unknown option " + a);
     }
-    if (frames == 0) frames = 1;
+    if (!width || !height || width > 16384 || height > 16384 || uint64_t(width) * height > 67108864 ||
+        !frames || std::abs(animDeg) > 36000)
+        throw std::invalid_argument("Invalid dimensions, frame count or angle");
+    if (headless && (smokeTest || !audio.empty()))
+        throw std::invalid_argument("Audio and window smoke test require a window");
+    Platform platform;
+    Audio sound;
 
     vkeng::Engine engine;
-    if (!shaderDir.empty()) engine.setShaderDirectory(shaderDir);
+    if (!shaderDir.empty())
+        engine.setShaderDirectory(shaderDir);
 
     vkeng::EngineConfig cfg;
     cfg.width = width;
@@ -107,7 +178,7 @@ int main(int argc, char** argv) {
 
     vkeng::GalleryActors actors{};
     auto setupScene = [&] {
-        actors = vkeng::buildDemoScene(engine, resolvePhotoPath(photoArg));
+        actors = vkeng::buildDemoScene(engine, resolvePhotoPath(photoArg), model);
         if (view == View::Pair)
             engine.camera() = vkeng::Camera({-.04f, 1.735f, .2f}, 5.2f, 90.f, -6.5f, 14.f);
         else if (view == View::Bird)
@@ -121,77 +192,69 @@ int main(int argc, char** argv) {
     };
 
     if (headless) {
-        if (!engine.initHeadless(cfg)) return 1;
+        engine.init(nullptr, cfg);
         setupScene();
         if (editorCheck) {
             vkeng::Editor editor(engine, actors);
             editor.selfCheck();
+            engine.render();
+            editor.update(.016f);
         }
         for (uint32_t f = 0; f < frames; f++) {
-            if (f > 0 && animDeg != 0.0)
-                engine.camera().orbit(static_cast<float>(animDeg), 0.0f);
-            engine.renderHeadlessFrame();
-            writeImage(outPath, width, height, engine.headlessPixels());
+            if (f && animDeg)
+                engine.camera().orbit(float(animDeg), 0);
+            engine.render();
         }
-        std::cout << "[demo] wrote " << outPath << " (" << width << "x" << height
-                  << ", " << frames << " frame(s))\n";
+        writeImage(outPath, width, height, engine.pixels());
+        std::cout << "Wrote " << outPath << " (" << width << "x" << height << ")\n";
         return 0;
     }
-
-    // ---- windowed ----
-    if (!glfwInit()) { std::cerr << "[demo] glfwInit failed\n"; return 1; }
-    glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
-    GLFWmonitor* monitor = fullscreen ? glfwGetPrimaryMonitor() : nullptr;
-    if (monitor) {
-        const auto* mode = glfwGetVideoMode(monitor);
-        if (!mode) { glfwTerminate(); return 1; }
-        cfg.width = width = static_cast<uint32_t>(mode->width);
-        cfg.height = height = static_cast<uint32_t>(mode->height);
-        glfwWindowHint(GLFW_REFRESH_RATE, mode->refreshRate);
-    }
-    GLFWwindow* window = glfwCreateWindow(static_cast<int>(width), static_cast<int>(height),
-                                          "vkengine", monitor, nullptr);
-    if (!window) { std::cerr << "[demo] window creation failed\n"; glfwTerminate(); return 1; }
-    if (!engine.initWindowed(window, cfg)) {
-        glfwDestroyWindow(window); glfwTerminate(); return 1;
-    }
+    if (!SDL_Init(SDL_INIT_VIDEO))
+        throw std::runtime_error(SDL_GetError());
+    auto flags = SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
+    if (fullscreen)
+        flags |= SDL_WINDOW_FULLSCREEN;
+    platform.window = SDL_CreateWindow("vkengine", width, height, flags);
+    if (!platform.window)
+        throw std::runtime_error(SDL_GetError());
+    engine.init(platform.window, cfg);
     setupScene();
-
+    if (!audio.empty())
+        sound.play(audio);
     vkeng::Editor editor(engine, actors);
-    editor.attach(window);
-
-    if (smokeTest) {
-        // Automated windowed verification: render a few frames, resize the
-        // window (exercising swapchain/depth recreation), render again, exit 0.
-        int w0 = 0, h0 = 0;
-        glfwGetWindowSize(window, &w0, &h0);
-        for (int i = 0; i < 8; i++) { glfwPollEvents(); editor.update(.016f); engine.renderWindowedFrame(); }
-
-        glfwSetWindowSize(window, static_cast<int>(width * 1.5f), static_cast<int>(height * 1.5f));
-        for (int i = 0; i < 4; i++) glfwPollEvents(); // let the resize + callback land
-        int w1 = 0, h1 = 0;
-        glfwGetWindowSize(window, &w1, &h1);
-        for (int i = 0; i < 8; i++) { glfwPollEvents(); editor.update(.016f); engine.renderWindowedFrame(); }
-
-        std::cout << "[demo] windowed smoke test OK (window " << w0 << "x" << h0
-                  << " -> " << w1 << "x" << h1 << ")\n";
-        engine.shutdown();
-        glfwDestroyWindow(window);
-        glfwTerminate();
-        return 0;
-    }
-
-    double last = glfwGetTime();
-    while (!glfwWindowShouldClose(window)) {
-        glfwPollEvents();
-        double now = glfwGetTime();
-        editor.update(static_cast<float>(now - last));
+    editor.attach(platform.window);
+    auto last = SDL_GetTicksNS();
+    unsigned rendered = 0;
+    while (!editor.quitting) {
+        SDL_Event event;
+        while (SDL_PollEvent(&event))
+            editor.event(event);
+        if (editor.quitting)
+            break;
+        if (SDL_GetWindowFlags(platform.window) & SDL_WINDOW_MINIMIZED) {
+            SDL_Delay(32);
+            continue;
+        }
+        auto now = SDL_GetTicksNS();
+        editor.update(float(now - last) * 1e-9f);
         last = now;
-        engine.renderWindowedFrame();
+        engine.render();
+        if (smokeTest) {
+            if (++rendered == 8) {
+                if (!SDL_SetWindowSize(platform.window, int(width + width / 2), int(height + height / 2)))
+                    throw std::runtime_error(SDL_GetError());
+                SDL_SyncWindow(platform.window);
+                engine.resize();
+            }
+            if (rendered == 20) {
+                std::cout << "SDL3 window smoke test OK, framebuffer " << engine.width() << "x"
+                          << engine.height() << "\n";
+                break;
+            }
+        }
     }
-
-    engine.shutdown();
-    glfwDestroyWindow(window);
-    glfwTerminate();
     return 0;
+} catch (const std::exception &e) {
+    std::cerr << "[vkengine] " << e.what() << '\n';
+    return 1;
 }

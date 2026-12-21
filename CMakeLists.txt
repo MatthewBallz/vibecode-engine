@@ -1,135 +1,81 @@
 cmake_minimum_required(VERSION 3.22)
-project(vkengine
-    VERSION 1.0.0
-    DESCRIPTION "Cross-platform Vulkan C++20 3D engine"
-    LANGUAGES CXX)
-
-# ---- Global settings -------------------------------------------------------
+project(vkengine LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
-
-# Single-config generators default to Release; multi-config (VS) ignore this.
-if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
-    set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+if(MSVC)
+    add_compile_definitions(NOMINMAX WIN32_LEAN_AND_MEAN)
+    add_compile_options(/utf-8 /bigobj)
+elseif(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    find_program(LLD ld.lld)
+    if(LLD)
+        add_link_options(-fuse-ld=lld)
+    endif()
 endif()
-
-# ---- Dependencies ----------------------------------------------------------
-# Vulkan loader (runtime library). The C/C++ headers are vendored below so the
-# build is self-contained and version-matched to the loader.
-find_library(VULKAN_LOADER_LIBRARY NAMES vulkan vulkan-1 REQUIRED)
 
 find_package(Threads REQUIRED)
-
-# GLFW windowing. Prefer an imported CMake target; fall back to pkg-config.
-find_package(glfw3 QUIET)
-if(NOT TARGET glfw3::glfw3 AND NOT TARGET glfw)
-    find_package(PkgConfig REQUIRED)
-    pkg_check_modules(GLFW REQUIRED glfw3)
+find_package(SDL3 CONFIG REQUIRED)
+find_path(GLM_INCLUDE glm/glm.hpp REQUIRED)
+find_library(VK_LOADER NAMES vulkan vulkan-1 HINTS "$ENV{VULKAN_SDK}/Lib" REQUIRED)
+find_program(GLSLC NAMES glslangValidator glslc HINTS "$ENV{VULKAN_SDK}/Bin" REQUIRED)
+set(deps "${CMAKE_CURRENT_SOURCE_DIR}/.deps")
+set(ui "${deps}/imgui-1.92.5")
+if(NOT EXISTS "${ui}/imgui.cpp" OR NOT EXISTS "${deps}/cgltf.h" OR NOT EXISTS "${deps}/miniaudio.h")
+    message(FATAL_ERROR "Run cmake -P tools/deps.cmake once to fetch pinned source dependencies")
 endif()
+add_library(external STATIC
+    ${ui}/imgui.cpp ${ui}/imgui_draw.cpp ${ui}/imgui_widgets.cpp ${ui}/imgui_tables.cpp
+    ${ui}/backends/imgui_impl_vulkan.cpp ${ui}/backends/imgui_impl_sdl3.cpp
+    src/Libraries.cpp)
+target_include_directories(external SYSTEM PUBLIC ${deps} ${ui} ${ui}/backends
+    third_party/vulkan-headers/include third_party/stb)
+target_link_libraries(external PUBLIC SDL3::SDL3 ${VK_LOADER} Threads::Threads ${CMAKE_DL_LIBS})
+set_target_properties(external PROPERTIES UNITY_BUILD OFF)
 
-# GLM (header-only math).
-find_path(GLM_INCLUDE_DIR glm/glm.hpp REQUIRED)
-
-# Vendored Vulkan-Headers and stb_image.
-set(VK_HEADERS_DIR ${CMAKE_CURRENT_SOURCE_DIR}/third_party/vulkan-headers/include)
-set(STB_DIR        ${CMAKE_CURRENT_SOURCE_DIR}/third_party/stb)
-if(NOT EXISTS ${VK_HEADERS_DIR}/vulkan/vulkan.hpp)
-    message(FATAL_ERROR "Vulkan headers missing at ${VK_HEADERS_DIR}")
+if(GLSLC MATCHES "glslangValidator")
+    set(spirv_mode -V)
 endif()
-
-# GLSL -> SPIR-V compiler (either is accepted).
-find_program(GLSLANG_VALIDATOR NAMES glslangValidator)
-find_program(GLSLC            NAMES glslc)
-if(NOT GLSLANG_VALIDATOR AND NOT GLSLC)
-    message(FATAL_ERROR "No GLSL compiler found; install glslangValidator or glslc (Vulkan SDK)")
-endif()
-
-# ---- Shaders: GLSL -> SPIR-V at build time --------------------------------
-set(SHADER_SRC ${CMAKE_CURRENT_SOURCE_DIR}/shaders)
-set(SHADER_BIN ${CMAKE_BINARY_DIR}/shaders)
-file(GLOB SHADER_FILES CONFIGURE_DEPENDS ${SHADER_SRC}/*.vert ${SHADER_SRC}/*.frag)
-set(SPV_FILES "")
-foreach(shader ${SHADER_FILES})
-    get_filename_component(name ${shader} NAME)
-    set(out ${SHADER_BIN}/${name}.spv)
-    if(GLSLANG_VALIDATOR)
-        set(spirv_cmd ${GLSLANG_VALIDATOR} -V -e main ${shader} -o ${out})
-    else()
-        set(spirv_cmd ${GLSLC} ${shader} -o ${out})
-    endif()
-    add_custom_command(
-        OUTPUT  ${out}
-        COMMAND ${CMAKE_COMMAND} -E make_directory ${SHADER_BIN}
-        COMMAND ${spirv_cmd}
-        DEPENDS ${shader}
-        COMMENT "Compiling shader ${name}"
-        VERBATIM)
-    list(APPEND SPV_FILES ${out})
+set(shader_dir "${CMAKE_BINARY_DIR}/shaders")
+foreach(shader mesh.vert mesh.frag)
+    set(out "${shader_dir}/${shader}.spv")
+    add_custom_command(OUTPUT "${out}" COMMAND ${CMAKE_COMMAND} -E make_directory "${shader_dir}"
+        COMMAND "${GLSLC}" ${spirv_mode} "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${shader}" -o "${out}"
+        DEPENDS "shaders/${shader}" VERBATIM)
+    list(APPEND spirv "${out}")
 endforeach()
-add_custom_target(vkengine_shaders DEPENDS ${SPV_FILES})
-
-# ---- Warning helper --------------------------------------------------------
-function(vkengine_set_warnings target)
-    if(MSVC)
-        target_compile_options(${target} PRIVATE /W4 /bigobj /utf-8)
-        # Keep Windows headers from leaking min/max macros into std code.
-        target_compile_definitions(${target} PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
-    else()
-        target_compile_options(${target} PRIVATE -Wall -Wextra)
-    endif()
-endfunction()
-
-# ---- Engine library --------------------------------------------------------
-add_library(vkengine STATIC
-    src/VulkanContext.cpp
-    src/Texture.cpp
-    src/ImageLoader.cpp
-    src/Mesh.cpp
-    src/Engine.cpp)
-
-# First-party sources warn normally; vendored headers are SYSTEM so their own
-# diagnostics (e.g. Clang -Wdeprecated-copy from Vulkan-HPP) stay out of the build.
-target_include_directories(vkengine PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
-target_include_directories(vkengine SYSTEM PUBLIC
-    ${VK_HEADERS_DIR}
-    ${GLM_INCLUDE_DIR}
-    ${STB_DIR})
-
-target_link_libraries(vkengine PUBLIC Threads::Threads ${VULKAN_LOADER_LIBRARY})
-if(TARGET glfw3::glfw3)
-    target_link_libraries(vkengine PUBLIC glfw3::glfw3)
-elseif(TARGET glfw)
-    target_link_libraries(vkengine PUBLIC glfw)
-else()
-    target_include_directories(vkengine PUBLIC ${GLFW_INCLUDE_DIRS})
-    target_link_libraries(vkengine PUBLIC ${GLFW_LIBRARIES})
-endif()
-
-# Baked-in default locations; both overridable at runtime (--shader-dir/--photo).
-target_compile_definitions(vkengine PUBLIC VKENGINE_SHADER_DIR="${SHADER_BIN}")
-
-vkengine_set_warnings(vkengine)
-
-# ---- Demo application ------------------------------------------------------
-add_executable(vkengine_demo
-    app/main.cpp
-    app/Editor.cpp
-    app/DemoScene.cpp
-    app/Character.cpp)
-
+add_library(vkengine STATIC src/Engine.cpp src/VulkanContext.cpp src/Mesh.cpp src/Assets.cpp src/Glb.cpp ${spirv})
+target_include_directories(vkengine PUBLIC src)
+target_include_directories(vkengine SYSTEM PUBLIC "${GLM_INCLUDE}")
+target_link_libraries(vkengine PUBLIC external)
+target_compile_definitions(vkengine PRIVATE VKENGINE_SHADER_DIR="${shader_dir}")
+add_executable(vkengine_demo app/main.cpp app/Editor.cpp app/DemoScene.cpp app/Character.cpp)
 target_link_libraries(vkengine_demo PRIVATE vkengine)
-target_compile_definitions(vkengine_demo PRIVATE
-    VKENGINE_ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets")
-add_dependencies(vkengine_demo vkengine_shaders)
-
-vkengine_set_warnings(vkengine_demo)
-
+target_compile_definitions(vkengine_demo PRIVATE VKENGINE_ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets")
+foreach(t vkengine vkengine_demo)
+    if(MSVC)
+        target_compile_options(${t} PRIVATE /W4)
+    else()
+        target_compile_options(${t} PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
+    endif()
+endforeach()
+if(WIN32)
+    add_custom_command(TARGET vkengine_demo POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        $<TARGET_FILE:SDL3::SDL3> $<TARGET_FILE_DIR:vkengine_demo> VERBATIM)
+endif()
 include(CTest)
 if(BUILD_TESTING)
     add_executable(world_tests tests/WorldTests.cpp)
-    target_link_libraries(world_tests PRIVATE vkengine)
-    vkengine_set_warnings(world_tests)
+    target_include_directories(world_tests PRIVATE src "${GLM_INCLUDE}")
     add_test(NAME world COMMAND world_tests)
+    add_executable(audio_tests tests/AudioTests.cpp)
+    target_link_libraries(audio_tests PRIVATE external)
+    add_test(NAME audio_mix COMMAND audio_tests)
+    add_test(NAME invalid_size COMMAND vkengine_demo --headless --width 0)
+    set_tests_properties(invalid_size PROPERTIES WILL_FAIL TRUE)
+    option(VKENGINE_GPU_TESTS "Run Vulkan tests with an installed driver" OFF)
+    if(VKENGINE_GPU_TESTS)
+        add_test(NAME editor COMMAND vkengine_demo --editor-check --out editor.png)
+        add_test(NAME orbit COMMAND vkengine_demo --headless --frames 4 --animate 20 --width 800 --height 450 --out orbit.png)
+    endif()
 endif()

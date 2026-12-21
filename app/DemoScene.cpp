@@ -1,7 +1,7 @@
 #include "DemoScene.h"
 #include "Engine.h"
-#include "Mesh.h"
-#include "Texture.h"
+#include "Glb.h"
+
 #include "Character.h"
 #include <glm/gtc/matrix_transform.hpp>
 #include <cstdint>
@@ -32,8 +32,8 @@ struct Placement {
     V center;
     float scale, yaw, footX, footZ;
 };
-const Placement cobalt{{-.275f,0,.205f},.335f,-34.f,.525f,.065f};
-const Placement ember{{.275f,0,-.205f},.35f,-23.f,.63f,.21f};
+const Placement cobalt{{-.275f, 0, .205f}, .335f, -34.f, .525f, .065f};
+const Placement ember{{.275f, 0, -.205f}, .35f, -23.f, .63f, .21f};
 
 // Batch the display stands, their inlaid rings and the gallery backdrop.
 struct Stage {
@@ -57,12 +57,12 @@ struct Stage {
             for (uint32_t i = 0; i <= steps; ++i) {
                 float x = size * (float(i) / steps - .5f);
                 float z = size * (float(j) / steps - .5f);
-                float shade = 1.f - .96f * std::exp(-x*x/(rx*rx) - z*z/(rz*rz));
+                float shade = 1.f - .96f * std::exp(-x * x / (rx * rx) - z * z / (rz * rz));
                 auto k = static_cast<uint32_t>(vertices.size());
-                vertices.push_back({center + V(x,0,z), V(0,1,0), {}, V(.021f,.033f,.06f) * shade});
+                vertices.push_back({center + V(x, 0, z), V(0, 1, 0), {}, V(.021f, .033f, .06f) * shade});
                 if (i && j) {
                     auto a = k - steps - 2;
-                    indices.insert(indices.end(), {a, k-1, k, a, k, a+1});
+                    indices.insert(indices.end(), {a, k - 1, k, a, k, a + 1});
                 }
             }
         }
@@ -86,7 +86,7 @@ struct Stage {
                         shade *= 1.f - .98f * std::exp(-dx * dx - dz * dz);
                     }
                 }
-                vertices.push_back({p + V(0,.12f,0), V(0,1,0), {}, V(.049f,.073f,.124f) * shade});
+                vertices.push_back({p + V(0, .12f, 0), V(0, 1, 0), {}, V(.049f, .073f, .124f) * shade});
             }
         }
         auto first = static_cast<uint32_t>(vertices.size()) - 120 * 33;
@@ -169,7 +169,7 @@ struct Stage {
 } // namespace
 
 namespace vkeng {
-GalleryActors buildDemoScene(Engine &engine, const std::string &photoPath) {
+GalleryActors buildDemoScene(Engine &engine, const std::string &photoPath, const std::string &modelPath) {
     Stage stage;
     const V blue(.023f, .69f, 1.5f), orange(1.48f, .32f, .025f);
     stage.stand(blue, orange);
@@ -186,17 +186,16 @@ GalleryActors buildDemoScene(Engine &engine, const std::string &photoPath) {
     for (float side : {-1.f, 1.f}) {
         V c = side < 0 ? blue : orange;
         stage.box({side * 2.38f, .21f, -.41f}, {.98f, .42f, .98f}, {.021f, .033f, .06f});
-        stage.contactShadow({side * 2.38f, .421f, -.41f}, side < 0 ? .25f : .38f,
-                            side < 0 ? .25f : .29f);
+        stage.contactShadow({side * 2.38f, .421f, -.41f}, side < 0 ? .25f : .38f, side < 0 ? .25f : .29f);
         stage.box({side * 2.38f, .375f, -.41f}, {.986f, .013f, .986f}, c);
         for (int i = 0; i < 3; i++)
             stage.box({side * 2.38f - .08f + .08f * i, .19f, .084f}, {.042f, .084f, .008f}, c);
     }
     for (float side : {-1.f, 1.f}) {
         V origin(side * 1.14f, 0, .66f);
-        stage.box(origin + V(0,.083f,0), {.68f,.166f,.68f}, {.021f,.033f,.06f});
-        stage.box(origin + V(0,.126f,0), {.685f,.012f,.685f}, side < 0 ? blue : orange);
-        stage.contactShadow(origin + V(0,.167f,0), .25f, .18f, .68f);
+        stage.box(origin + V(0, .083f, 0), {.68f, .166f, .68f}, {.021f, .033f, .06f});
+        stage.box(origin + V(0, .126f, 0), {.685f, .012f, .685f}, side < 0 ? blue : orange);
+        stage.contactShadow(origin + V(0, .167f, 0), .25f, .18f, .68f);
     }
     auto *exhibit = engine.addMesh(stage.vertices, stage.indices, engine.defaultTexture());
     if (!exhibit)
@@ -206,8 +205,10 @@ GalleryActors buildDemoScene(Engine &engine, const std::string &photoPath) {
     if (!std::filesystem::exists(dir))
         dir = "assets/models";
     GalleryActors actors{};
-    actors[0] = addCharacter(engine, dir / "cobalt.ply", cobalt.center + V(0,.121f,0), cobalt.scale, cobalt.yaw);
-    actors[1] = addCharacter(engine, dir / "ember.ply", ember.center + V(0,.121f,0), ember.scale, ember.yaw);
+    actors[0] =
+        addCharacter(engine, dir / "cobalt.ply", cobalt.center + V(0, .121f, 0), cobalt.scale, cobalt.yaw);
+    actors[1] =
+        addCharacter(engine, dir / "ember.ply", ember.center + V(0, .121f, 0), ember.scale, ember.yaw);
     // Ground: checker-textured plane.
     Texture *checker = engine.makeCheckerTexture(16);
     std::vector<Vertex> gv;
@@ -228,15 +229,30 @@ GalleryActors buildDemoScene(Engine &engine, const std::string &photoPath) {
     actors[3] = addCharacter(engine, dir / "matchpoint.ply", {-2.38f, .42f, -.41f}, .308f, 28.f);
     addCharacter(engine, dir / "AK74M_sm_01.ply", {-2.42f, 2.14f, -1.32f}, 1.25f, 0.f);
 
-    actors[4] = addCharacter(engine, dir / "pip.ply", {-1.14f, .167f, .66f}, .222f, 9.f);
+    if (modelPath.empty())
+        actors[4] = addCharacter(engine, dir / "pip.ply", {-1.14f, .167f, .66f}, .222f, 9.f);
+    else {
+        auto model = loadGlb(modelPath);
+        auto lo = model.vertices.front().pos, hi = lo;
+        for (auto &v : model.vertices) {
+            lo = glm::min(lo, v.pos);
+            hi = glm::max(hi, v.pos);
+        }
+        auto size = hi - lo;
+        float span = std::max({size.x, size.y, size.z});
+        if (!(span > 1e-8f))
+            throw std::runtime_error("Empty GLB bounds");
+        auto pivot = (lo + hi) * .5f;
+        pivot.y = lo.y;
+        for (auto &v : model.vertices)
+            v.pos = (v.pos - pivot) * (.74f / span);
+        actors[4] = engine.addMesh(model.vertices, model.indices, engine.defaultTexture());
+        actors[4]->setModel(glm::translate(glm::mat4(1), V(-1.14f, .167f, .66f)));
+    }
     actors[5] = addCharacter(engine, dir / "relay.ply", {1.14f, .167f, .66f}, .219f, -10.f);
 
     // Preserve the full reference print at its original aspect ratio.
-    TextureParams pp;
-    pp.format = vk::Format::eR8G8B8A8Srgb; // hardware sRGB->linear decode
-    pp.mipmaps = true;
-    pp.addressMode = vk::SamplerAddressMode::eClampToEdge;
-    Texture *photo = engine.loadTextureFile(photoPath, pp);
+    Texture *photo = engine.loadTextureFile(photoPath);
     if (photo) {
         const float W = 1.38f;
         const float H = W * 9.0f / 16.0f; // preserve 16:9 exactly

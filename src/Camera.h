@@ -15,7 +15,7 @@ public:
         : target_(target), distance_(distance), yaw_(yawDeg), pitch_(pitchDeg),
           fovY_(fovYDeg), near_(nearPlane), far_(farPlane) {}
 
-    // --- input handlers (call from GLFW callbacks) ---
+    // --- input handlers (platform input) ---
     void orbit(float dxDeg, float dyDeg) {
         yaw_ += dxDeg;
         pitch_ += dyDeg;

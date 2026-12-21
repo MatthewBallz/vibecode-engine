@@ -169,7 +169,7 @@ struct Stage {
 } // namespace
 
 namespace vkeng {
-GalleryActors buildDemoScene(Engine &engine, const std::string &photoPath, const std::string &modelPath) {
+Gallery buildDemoScene(Engine &engine, const std::string &photoPath, const std::string &modelPath) {
     Stage stage;
     const V blue(.023f, .69f, 1.5f), orange(1.48f, .32f, .025f);
     stage.stand(blue, orange);
@@ -204,10 +204,10 @@ GalleryActors buildDemoScene(Engine &engine, const std::string &photoPath, const
     auto dir = std::filesystem::path(VKENGINE_ASSET_DIR) / "models";
     if (!std::filesystem::exists(dir))
         dir = "assets/models";
-    GalleryActors actors{};
-    actors[0] =
+
+    auto *cobaltMesh =
         addCharacter(engine, dir / "cobalt.ply", cobalt.center + V(0, .121f, 0), cobalt.scale, cobalt.yaw);
-    actors[1] =
+    auto *emberMesh =
         addCharacter(engine, dir / "ember.ply", ember.center + V(0, .121f, 0), ember.scale, ember.yaw);
     // Ground: checker-textured plane.
     Texture *checker = engine.makeCheckerTexture(16);
@@ -225,12 +225,13 @@ GalleryActors buildDemoScene(Engine &engine, const std::string &photoPath, const
     ground->setColor(glm::vec4(.068f, .085f, .128f, 1.f));
     ground->setMaterial(8.0f, 0.004f);
 
-    actors[2] = addCharacter(engine, dir / "orbit.ply", {2.38f, .42f, -.41f}, .313f, -10.f);
-    actors[3] = addCharacter(engine, dir / "matchpoint.ply", {-2.38f, .42f, -.41f}, .308f, 28.f);
-    addCharacter(engine, dir / "AK74M_sm_01.ply", {-2.42f, 2.14f, -1.32f}, 1.25f, 0.f);
+    auto *orbit = addCharacter(engine, dir / "orbit.ply", {2.38f, .42f, -.41f}, .313f, -10.f);
+    auto *matchpoint = addCharacter(engine, dir / "matchpoint.ply", {-2.38f, .42f, -.41f}, .308f, 28.f);
+    auto *weapon = addCharacter(engine, dir / "AK74M_sm_01.ply", {-2.42f, 2.14f, -1.32f}, 1.25f, 0.f);
 
+    Mesh *pip;
     if (modelPath.empty())
-        actors[4] = addCharacter(engine, dir / "pip.ply", {-1.14f, .167f, .66f}, .222f, 9.f);
+        pip = addCharacter(engine, dir / "pip.ply", {-1.14f, .167f, .66f}, .222f, 9.f);
     else {
         auto model = loadGlb(modelPath);
         auto lo = model.vertices.front().pos, hi = lo;
@@ -246,10 +247,37 @@ GalleryActors buildDemoScene(Engine &engine, const std::string &photoPath, const
         pivot.y = lo.y;
         for (auto &v : model.vertices)
             v.pos = (v.pos - pivot) * (.74f / span);
-        actors[4] = engine.addModel(model);
-        actors[4]->setModel(glm::translate(glm::mat4(1), V(-1.14f, .167f, .66f)));
+        pip = engine.addModel(model);
+        pip->setModel(glm::translate(glm::mat4(1), V(-1.14f, .167f, .66f)));
     }
-    actors[5] = addCharacter(engine, dir / "relay.ply", {1.14f, .167f, .66f}, .219f, -10.f);
+    auto *relay = addCharacter(engine, dir / "relay.ply", {1.14f, .167f, .66f}, .219f, -10.f);
+
+    Gallery gallery;
+    auto &world = gallery.world;
+    auto add = [&](std::string key, Mesh *mesh, Body body = Body::Static) {
+        gallery.prototypes.emplace(key, mesh);
+        mesh->setVisible(false);
+        auto e = world.create(key, {key}, body);
+        auto local = Transform::fromMatrix(mesh->model());
+        if (!local || !world.setLocal(e, *local))
+            throw std::runtime_error("Invalid exhibit transform");
+        return e;
+    };
+    add("Stage", exhibit);
+    gallery.colliders["Stage"] = {{{-.84f, 0, -.84f}, {.84f, .12f, .84f}},
+                                  {{-2.87f, 0, -.9f}, {-1.89f, .42f, .08f}},
+                                  {{1.89f, 0, -.9f}, {2.87f, .42f, .08f}},
+                                  {{-1.48f, 0, .32f}, {-.80f, .167f, 1.f}},
+                                  {{.80f, 0, .32f}, {1.48f, .167f, 1.f}}};
+    auto figure = [&](std::string key, Mesh *mesh) { gallery.shortcuts.push_back(world.id(add(key, mesh))); };
+    figure("Cobalt", cobaltMesh);
+    figure("Ember", emberMesh);
+    add("Ground", ground, Body::None);
+    figure("Orbit", orbit);
+    figure("Matchpoint", matchpoint);
+    add("AK74M", weapon);
+    figure("Pip", pip);
+    figure("Relay", relay);
 
     // Preserve the full reference print at its original aspect ratio.
     Texture *photo = engine.loadTextureFile(photoPath);
@@ -278,6 +306,9 @@ GalleryActors buildDemoScene(Engine &engine, const std::string &photoPath, const
         frame->setColor(glm::vec4(.31f, .18f, .065f, 1.0f));
         frame->setMaterial(16.0f, 0.25f);
         frame->setModel(model);
+        auto print = add("Photo", image);
+        auto border = add("Frame", frame, Body::None);
+        world.reparent(border, print);
     } else {
         std::cerr << "[demo] photo not loaded from '" << photoPath
                   << "'; building the scene without the framed picture\n";
@@ -285,6 +316,12 @@ GalleryActors buildDemoScene(Engine &engine, const std::string &photoPath, const
 
     engine.setLight(V(-.35f, .83f, .63f), V(.93f, .915f, .91f), V(.35f, .38f, .49f));
     engine.camera() = Camera({0, 1.18f, 0}, 4.24f, 90.f, 3.5f, 44.f);
-    return actors;
+    auto sun = world.create("Sun");
+    world.light(sun) = Sun{};
+    auto camera = world.create("Camera");
+    world.camera(camera) = SceneCamera{44};
+    auto view = glm::inverse(engine.camera().viewMatrix());
+    world.setLocal(camera, *Transform::fromMatrix(view));
+    return gallery;
 }
 } // namespace vkeng

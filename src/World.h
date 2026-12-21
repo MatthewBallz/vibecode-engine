@@ -40,52 +40,6 @@ struct Bounds {
         return a;
     }
 };
-struct Pose {
-    glm::vec3 position{};
-    float yaw = 0, scale = 1;
-    bool visible = true;
-    uint64_t asset = 0;
-    glm::mat4 matrix() const {
-        auto m = glm::translate(glm::mat4(1), position);
-        return glm::scale(glm::rotate(m, glm::radians(yaw), {0, 1, 0}), glm::vec3(scale));
-    }
-    bool operator==(const Pose &) const = default;
-};
-using Layout = std::vector<Pose>;
-inline void writeLayout(std::ostream &out, const Layout &items) {
-    out.precision(9);
-    bool extended = std::any_of(items.begin(), items.end(), [](auto &p) { return p.asset != 0; });
-    out << "VKGALLERY " << (extended ? 2 : 1) << " " << items.size() << '\n';
-    for (auto &p : items) {
-        out << p.position.x << ' ' << p.position.y << ' ' << p.position.z << ' ' << p.yaw << ' ' << p.scale
-            << ' ' << p.visible;
-        if (extended)
-            out << ' ' << p.asset;
-        out << '\n';
-    }
-}
-inline bool readLayout(std::istream &in, Layout &items) {
-    std::string magic;
-    size_t count;
-    int version;
-    if (!(in >> magic >> version >> count) || magic != "VKGALLERY" || (version != 1 && version != 2) ||
-        count != items.size())
-        return false;
-    Layout next(count);
-    for (auto &p : next) {
-        auto &v = p.position;
-        if (!(in >> v.x >> v.y >> v.z >> p.yaw >> p.scale >> p.visible) ||
-            (version == 2 && !(in >> p.asset)) ||
-            !glm::all(glm::lessThanEqual(glm::abs(v), glm::vec3(100))) ||
-            !(std::abs(p.yaw) <= 360 && p.scale >= .05f && p.scale <= 5))
-            return false;
-    }
-    in >> std::ws;
-    if (!in.eof())
-        return false;
-    items.swap(next);
-    return true;
-}
 // Sweep one axis at a time to allow sliding and prevent fast bodies crossing thin walls.
 inline float sweepAxis(Bounds body, int axis, float delta, const std::vector<Bounds> &solids) {
     for (auto &b : solids) {

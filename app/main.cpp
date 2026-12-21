@@ -97,6 +97,7 @@ struct Audio {
 
 int main(int argc, char **argv) try {
     std::string audio, model, importPath;
+    bool emptyScene = false;
     std::string outPath = "frame.png";
     std::string photoArg;
     std::string shaderDir;
@@ -135,6 +136,8 @@ int main(int argc, char **argv) try {
             numeric(frames);
         else if (a == "--photo")
             photoArg = next();
+        else if (a == "--empty")
+            emptyScene = true;
         else if (a == "--import")
             importPath = next();
         else if (a == "--model")
@@ -185,9 +188,15 @@ int main(int argc, char **argv) try {
     cfg.width = width;
     cfg.height = height;
 
-    vkeng::GalleryActors actors{};
+    vkeng::Gallery gallery;
+
     auto setupScene = [&] {
-        actors = vkeng::buildDemoScene(engine, resolvePhotoPath(photoArg), model);
+        if (emptyScene) {
+            gallery.photoPath = resolvePhotoPath(photoArg);
+            gallery.modelPath = model;
+            engine.camera() = vkeng::Camera({0, 1.18f, 0}, 4.24f, 90.f, 3.5f, 44.f);
+        } else
+            gallery = vkeng::buildDemoScene(engine, resolvePhotoPath(photoArg), model);
         if (view == View::Pair)
             engine.camera() = vkeng::Camera({-.04f, 1.735f, .2f}, 5.2f, 90.f, -6.5f, 14.f);
         else if (view == View::Bird)
@@ -203,16 +212,18 @@ int main(int argc, char **argv) try {
     if (headless) {
         engine.init(nullptr, cfg);
         setupScene();
+        vkeng::Editor editor(engine, gallery, emptyScene);
         if (!importPath.empty() && !editorCheck) {
-            vkeng::Editor editor(engine, actors);
             editor.importNow(importPath);
         }
         if (editorCheck) {
-            vkeng::Editor editor(engine, actors);
             editor.selfCheck();
             engine.render();
-            if (!importPath.empty())
+            if (!importPath.empty()) {
                 editor.checkImport(importPath);
+                editor.update(.016f);
+                engine.render();
+            }
             editor.update(.016f);
         }
         for (uint32_t f = 0; f < frames; f++) {
@@ -236,7 +247,7 @@ int main(int argc, char **argv) try {
     setupScene();
     if (!audio.empty())
         sound.play(audio);
-    vkeng::Editor editor(engine, actors);
+    vkeng::Editor editor(engine, gallery, emptyScene);
     editor.attach(platform.window);
     if (!importPath.empty())
         editor.importNow(importPath);

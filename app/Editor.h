@@ -11,16 +11,35 @@ class Editor {
     Camera &cam;
     Camera home, previous;
     SDL_Window *window = nullptr;
-    std::vector<Mesh *> meshes;
-    std::vector<std::string> names;
-    Layout layout, initial;
-    std::array<Mesh *, 2> primitives{};
+    Gallery &gallery;
+    World world, savedEdit;
+    std::unordered_map<std::string, Mesh *> prototypes;
+    struct Draw {
+        Mesh *mesh;
+        Mesh *source;
+    };
+    std::vector<Draw> draws;
+    struct Moving {
+        Entity entity;
+        size_t collider;
+    };
+    std::vector<Moving> moving;
+    Entity selected{};
+    int filter = -1, savedFilter = -1;
+    bool treeOpen = false;
+    Mesh *prototype(Entity) const;
+    bool shown(Entity) const;
+    void ensureGallery();
+    void colliders();
+    void inspector();
+    void hierarchy();
+    bool load(std::istream &);
     struct Asset {
         Mesh *prototype;
         std::string name;
     };
     std::unordered_map<uint64_t, Asset> assets;
-    std::vector<uint64_t> bound;
+
     std::future<ImportedModel> pending;
     std::string pendingName;
     void registerModel(ImportedModel model, std::string name);
@@ -28,14 +47,13 @@ class Editor {
     void startImport(std::string path);
     void pollImport();
     void showImportDialog();
-    std::vector<Layout> undo, redo;
+    std::vector<World> undo, redo;
     std::vector<Bounds> solids;
     Player player;
-    Layout savedEdit;
-    std::vector<glm::vec3> velocity;
+
     void simulate();
     void push();
-    int selected = -1, fps = 0, frames = 0;
+    int fps = 0, frames = 0;
     bool play = false, fly = false, jump = false, help = false, hud = true, left = false, dragged = false,
          pan = false;
     glm::vec2 mouse{}, start{};
@@ -45,11 +63,12 @@ class Editor {
     void message(std::string s);
     void capture(bool enabled);
     void checkpoint();
-    void restore(std::vector<Layout> &from, std::vector<Layout> &to);
+    void remember(World old);
+    void restore(std::vector<World> &from, std::vector<World> &to);
     void key(int key, int mods);
     void button(int button, int action, int mods);
     void cursor(glm::vec2 pos);
-    int pick(glm::vec3 dir) const;
+    Entity pick(glm::vec3 dir) const;
     glm::vec3 mouseRay() const;
     void spawn(bool sphere);
     void sync();
@@ -57,7 +76,7 @@ class Editor {
     void overlay();
 
   public:
-    Editor(Engine &, const GalleryActors &);
+    Editor(Engine &, Gallery &, bool empty);
     void attach(SDL_Window *w) {
         window = w;
         capture(false);

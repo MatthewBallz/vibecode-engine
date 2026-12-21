@@ -1,3 +1,4 @@
+#include "LegacyGallery.h"
 #include "World.h"
 #include <sstream>
 #include <stdexcept>

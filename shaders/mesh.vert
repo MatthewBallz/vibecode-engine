@@ -33,9 +33,7 @@ void main() {
     fragTint = inTint;
     vec4 worldPos = object.model * vec4(inPos, 1.0);
     fragPos = worldPos.xyz;
-    // Uniform scale + rotation only in this demo, so mat3(model) preserves
-    // normal direction up to normalization.
-    fragNormal = mat3(object.model) * inNormal;
+    fragNormal = transpose(inverse(mat3(object.model))) * inNormal;
     fragTexCoord = inTexCoord;
     gl_Position = scene.proj * scene.view * worldPos;
 }

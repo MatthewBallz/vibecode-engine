@@ -1,6 +1,9 @@
 #pragma once
 #include "Engine.h"
 #include "DemoScene.h"
+#include "Import.h"
+#include <future>
+#include <unordered_map>
 #include <SDL3/SDL.h>
 namespace vkeng {
 class Editor {
@@ -11,6 +14,20 @@ class Editor {
     std::vector<Mesh *> meshes;
     std::vector<std::string> names;
     Layout layout, initial;
+    std::array<Mesh *, 2> primitives{};
+    struct Asset {
+        Mesh *prototype;
+        std::string name;
+    };
+    std::unordered_map<uint64_t, Asset> assets;
+    std::vector<uint64_t> bound;
+    std::future<ImportedModel> pending;
+    std::string pendingName;
+    void registerModel(ImportedModel model, std::string name);
+    void place(uint64_t id);
+    void startImport(std::string path);
+    void pollImport();
+    void showImportDialog();
     std::vector<Layout> undo, redo;
     std::vector<Bounds> solids;
     Player player;
@@ -49,5 +66,7 @@ class Editor {
     bool quitting = false;
     void update(float dt);
     void selfCheck();
+    void checkImport(const std::string &path);
+    void importNow(const std::string &path);
 };
 } // namespace vkeng

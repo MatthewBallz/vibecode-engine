@@ -1,4 +1,5 @@
 #include "Engine.h"
+#include "Glb.h"
 #include <stb_image.h>
 #include <memory>
 #include <cstring>
@@ -7,8 +8,6 @@
 
 namespace vkeng {
 Mesh *Engine::addMesh(std::span<const Vertex> v, std::span<const uint32_t> i, Texture *tex) {
-    if (geometry.handle)
-        throw std::logic_error("Load geometry before first frame");
     if (v.empty() || i.empty() || !tex || vertices.size() + v.size() > INT32_MAX ||
         indices.size() + i.size() > UINT32_MAX)
         throw std::invalid_argument("Invalid geometry");
@@ -18,7 +17,8 @@ Mesh *Engine::addMesh(std::span<const Vertex> v, std::span<const uint32_t> i, Te
     m.first = uint32_t(indices.size());
     m.count = uint32_t(i.size());
     m.base = int32_t(vertices.size());
-    m.texture = tex;
+    m.batch = batches.size();
+    m.parts.push_back({0, m.count, tex});
     m.box = {v.front().pos, v.front().pos};
     for (auto &p : v) {
         m.box.lo = glm::min(m.box.lo, p.pos);
@@ -28,10 +28,22 @@ Mesh *Engine::addMesh(std::span<const Vertex> v, std::span<const uint32_t> i, Te
     indices.insert(indices.end(), i.begin(), i.end());
     return &m;
 }
+Mesh *Engine::addModel(const Geometry &model) {
+    if (textures.size() + model.images.size() > 64)
+        throw std::runtime_error("Texture limit reached");
+    std::vector<Texture *> maps;
+    for (auto &image : model.images)
+        maps.push_back(texture(image.width, image.height, image.pixels.data(), true));
+    auto *mesh = addMesh(model.vertices, model.indices, defaultTexture());
+    mesh->parts.clear();
+    for (auto &p : model.parts)
+        mesh->parts.push_back({p.first, p.count, p.texture < 0 ? defaultTexture() : maps.at(p.texture)});
+    return mesh;
+}
 Mesh *Engine::instance(const Mesh &mesh) { return &meshes.emplace_back(mesh); }
 Texture *Engine::texture(uint32_t w, uint32_t h, const uint8_t *data, bool repeat) {
-    if (geometry.handle)
-        throw std::logic_error("Load textures before first frame");
+    if (textures.size() >= 64)
+        throw std::runtime_error("Texture limit reached");
     auto &t = textures.emplace_back();
     t.extent = {w, h};
     t.offset = rgba.size();
@@ -116,10 +128,11 @@ static void uploadImage(VkCommandBuffer cmd, VkBuffer src, const Texture &t, VkD
                    VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, VK_IMAGE_ASPECT_COLOR_BIT, j);
     }
 }
-// Scene is immutable after upload. Per-instance changes only affect push constants.
+// Each upload owns one immutable vertex/index buffer. Existing instances keep their batch.
 void Engine::upload() {
     if (vertices.empty())
         throw std::runtime_error("No scene");
+    auto &[geometry, indexOffset] = batches.emplace_back();
     indexOffset = vertices.size() * sizeof(Vertex);
     auto bytes = indexOffset + indices.size() * sizeof(uint32_t);
     vk.buffer(geometry, bytes,
@@ -129,15 +142,16 @@ void Engine::upload() {
     auto *out = static_cast<uint8_t *>(staging.mapped);
     std::memcpy(out, vertices.data(), indexOffset);
     std::memcpy(out + indexOffset, indices.data(), bytes - indexOffset);
-    std::memcpy(out + bytes, rgba.data(), rgba.size());
+    if (!rgba.empty())
+        std::memcpy(out + bytes, rgba.data(), rgba.size());
     auto cmd = vk.command();
     VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     VK_CHECK(vkBeginCommandBuffer(cmd, &begin));
     VkBufferCopy copy{0, 0, bytes};
     vkCmdCopyBuffer(cmd, staging.handle, geometry.handle, 1, &copy);
-    for (auto &t : textures)
-        uploadImage(cmd, staging.handle, t, bytes);
+    for (; uploadedTextures < textures.size(); ++uploadedTextures)
+        uploadImage(cmd, staging.handle, textures[uploadedTextures], bytes);
     VkMemoryBarrier2 b{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
     b.srcStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
     b.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;

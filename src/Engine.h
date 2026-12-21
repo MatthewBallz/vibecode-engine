@@ -38,6 +38,7 @@ struct Target {
     VkSemaphore ready{}; // presentation completes per swapchain image
 };
 
+struct Geometry;
 class Engine {
   public:
     Engine() = default;
@@ -48,6 +49,7 @@ class Engine {
     Texture *loadTextureFile(const std::string &);
     Texture *makeCheckerTexture(uint32_t cells);
     Mesh *addMesh(std::span<const Vertex>, std::span<const uint32_t>, Texture *);
+    Mesh *addModel(const Geometry &model);
     Mesh *instance(const Mesh &);
     void setLight(glm::vec3, glm::vec3, glm::vec3);
     Camera &camera() { return cam; }
@@ -70,13 +72,18 @@ class Engine {
     std::array<Frame, 2> frames{};
     uint32_t frameIndex = 0;
     Image offscreen{};
-    Buffer readback{}, geometry{}, staging{};
+    Buffer readback{}, staging{};
+    struct Batch {
+        Buffer geometry{};
+        VkDeviceSize indexOffset{};
+    };
+    std::deque<Batch> batches;
+    size_t uploadedTextures{};
     std::vector<Vertex> vertices;
     std::vector<uint32_t> indices;
     std::vector<uint8_t> rgba;
     std::deque<Texture> textures;
     std::deque<Mesh> meshes;
-    VkDeviceSize indexOffset{};
     VkDescriptorPool descriptors{};
     VkDescriptorSetLayout layouts[2]{};
     VkPipelineLayout pipelineLayout{};

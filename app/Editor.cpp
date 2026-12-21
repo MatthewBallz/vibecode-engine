@@ -5,6 +5,8 @@
 #include <fstream>
 #include <sstream>
 #include <cstdio>
+#include <mutex>
+#include <chrono>
 #include <stdexcept>
 
 namespace vkeng {
@@ -18,7 +20,7 @@ bool readGallery(std::istream &in, Layout &next) {
     std::string magic;
     int version;
     size_t count;
-    if (!(in >> magic >> version >> count) || magic != "VKGALLERY" || version != 1)
+    if (!(in >> magic >> version >> count) || magic != "VKGALLERY" || (version != 1 && version != 2))
         return false;
     if (count != 4 + legacySlots) {
         if (count < figureCount + legacySlots || count > maxItems || count % 2)
@@ -27,9 +29,14 @@ bool readGallery(std::istream &in, Layout &next) {
         in.seekg(0);
         if (!readLayout(in, loaded))
             return false;
+        for (int i = 0; i < figureCount; ++i)
+            if (loaded[i].asset)
+                return false;
         next.swap(loaded);
         return true;
     }
+    if (version != 1)
+        return false;
     in.clear();
     in.seekg(0);
     Layout legacy(4 + legacySlots);
@@ -53,7 +60,7 @@ Editor::Editor(Engine &e, const GalleryActors &actors)
         layout.push_back(
             {V(mat[3]), glm::degrees(std::atan2(mat[2].x, mat[2].z)), glm::length(V(mat[0])), true});
     }
-    // Geometry is immutable after upload. New objects only need instance data.
+    // Immutable prototypes back the reusable editor slots.
     for (int i = 0; i < 2; i++) {
         std::vector<Vertex> v;
         std::vector<uint32_t> idx;
@@ -67,13 +74,124 @@ Editor::Editor(Engine &e, const GalleryActors &actors)
         if (!m)
             throw std::runtime_error("Primitive allocation failed");
         m->setColor(i % 2 ? glm::vec4(.16f, .56f, 1, 1) : glm::vec4(1, .34f, .09f, 1));
-        meshes.push_back(m);
+        m->setVisible(false);
+        primitives[i] = m;
+        meshes.push_back(e.instance(*m));
         names.push_back((i % 2 ? "SPHERE " : "BOX ") + std::to_string(1 + i / 2));
     }
     layout.resize(figureCount + legacySlots, Pose{{}, 0, .65f, false});
+    bound.resize(meshes.size());
     initial = layout;
     sync();
 }
+namespace {
+// SDL can complete a native dialog on a different thread after the editor closes.
+std::mutex dialogLock;
+std::string dialogPath;
+void SDLCALL chosen(void *, const char *const *files, int) {
+    std::lock_guard lock(dialogLock);
+    if (files && files[0])
+        dialogPath = files[0];
+    if (!files)
+        SDL_Log("File dialog failed: %s", SDL_GetError());
+}
+} // namespace
+void Editor::showImportDialog() {
+    if (!window || play || pending.valid())
+        return;
+    static constexpr SDL_DialogFileFilter filter{"Blender / glTF Binary", "blend;glb"};
+    SDL_ShowOpenFileDialog(chosen, nullptr, window, &filter, 1, nullptr, false);
+}
+void Editor::registerModel(ImportedModel model, std::string name) {
+    if (assets.contains(model.id))
+        return;
+    auto &geo = model.geometry;
+    auto lo = geo.vertices.front().pos, hi = lo;
+    for (auto &v : geo.vertices) {
+        lo = glm::min(lo, v.pos);
+        hi = glm::max(hi, v.pos);
+    }
+    auto size = hi - lo;
+    if (!(glm::length(size) > 1e-6f))
+        throw std::runtime_error("Empty model bounds");
+    // Use a bottom-centre pivot without changing the model's dimensions.
+    auto pivot = (lo + hi) * .5f;
+    pivot.y = lo.y;
+    for (auto &v : geo.vertices)
+        v.pos -= pivot;
+    auto *prototype = engine.addModel(geo);
+    prototype->setMaterial(32.f, .10f);
+    prototype->setVisible(false);
+    assets.emplace(model.id, Asset{prototype, std::move(name)});
+}
+void Editor::place(uint64_t id) {
+    size_t i = figureCount;
+    while (i < layout.size() && layout[i].visible)
+        ++i;
+    if (i >= maxItems)
+        throw std::runtime_error("Object limit reached");
+    checkpoint();
+    if (i == layout.size())
+        layout.resize(i + 2, Pose{{}, 0, .65f, false});
+    auto size = assets.at(id).prototype->bounds();
+    auto d = size.hi - size.lo;
+    float yaw = d.z > d.x ? 90.f : 0.f;
+    float scale = glm::clamp(1.5f / std::max({d.x, d.y, d.z}), .05f, 1.f);
+    // Pick a free spot for each new instance, starting at the front of the stage.
+    V location(0, 1.1f, 2.1f);
+    auto occupied = [&](const Pose &p) {
+        return p.visible && p.asset && glm::distance(location, p.position) < .01f;
+    };
+    while (std::any_of(layout.begin(), layout.end(), occupied)) {
+        location.x += .6f;
+        if (location.x > 3.f) {
+            location.x = -3.f;
+            location.y += .4f;
+        }
+    }
+    layout[i] = {location, yaw, scale, true, id};
+    selected = int(i);
+    sync();
+    auto b = size.transformed(layout[i].matrix());
+    cam = Camera((b.lo + b.hi) * .5f, std::max(.15f, glm::length(b.hi - b.lo) * 1.15f), 78, 12, 40, .005f);
+    message("IMPORTED   /   Home: gallery");
+}
+void Editor::importNow(const std::string &path) {
+    auto model = importFile(path);
+    auto id = model.id;
+    registerModel(std::move(model), std::filesystem::path(path).filename().string());
+    place(id);
+}
+void Editor::startImport(std::string path) {
+    if (play || pending.valid()) {
+        message("Finish playing or importing first");
+        return;
+    }
+    pendingName = std::filesystem::path(path).filename().string();
+    pending = std::async(std::launch::async, importFile, std::filesystem::path(path));
+}
+void Editor::pollImport() {
+    std::string path;
+    {
+        std::lock_guard lock(dialogLock);
+        path.swap(dialogPath);
+    }
+    if (!path.empty())
+        startImport(path);
+    if (play || !pending.valid() || pending.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+        return;
+    try {
+        auto model = pending.get();
+        auto id = model.id;
+        registerModel(std::move(model), pendingName);
+        place(id);
+    } catch (const std::exception &e) {
+        SDL_Log("Import failed: %s", e.what());
+        message(e.what());
+        noticeTime = 6;
+    }
+}
+
 void Editor::message(std::string s) {
     notice = std::move(s);
     noticeTime = 2;
@@ -81,13 +199,22 @@ void Editor::message(std::string s) {
 void Editor::sync() {
     while (meshes.size() < layout.size()) {
         size_t slot = meshes.size() - figureCount;
-        meshes.push_back(engine.instance(*meshes[figureCount + slot % 2]));
+        meshes.push_back(engine.instance(*primitives[slot % 2]));
+        bound.push_back(0);
         names.push_back((slot % 2 ? "SPHERE " : "BOX ") + std::to_string(1 + slot / 2));
     }
     for (size_t i = layout.size(); i < meshes.size(); ++i)
         meshes[i]->setVisible(false);
     for (size_t i = 0; i < layout.size(); i++) {
         auto m = meshes[i];
+        if (bound[i] != layout[i].asset) {
+            auto id = layout[i].asset;
+            size_t slot = i - figureCount;
+            *m = id ? *assets.at(id).prototype : *primitives[slot % 2];
+            names[i] =
+                id ? assets.at(id).name : ((slot % 2 ? "SPHERE " : "BOX ") + std::to_string(1 + slot / 2));
+            bound[i] = id;
+        }
         m->setVisible(layout[i].visible);
         m->setModel(layout[i].matrix());
     }
@@ -148,7 +275,7 @@ void Editor::togglePlay() {
 }
 void Editor::push() {
     int id = pick(cam.forward());
-    if (id < figureCount) {
+    if (id < figureCount || layout[id].asset) {
         message("AIM AT A BOX OR SPHERE");
         return;
     }
@@ -169,7 +296,7 @@ void Editor::simulate() {
         if (!p.visible)
             continue;
         auto &box = solids[index++];
-        if (i < figureCount)
+        if (i < figureCount || p.asset)
             continue;
         auto &v = velocity[i];
         v.y -= 13.f * Player::step;
@@ -336,6 +463,10 @@ void Editor::key(int k, int mods) {
     }
     if (dragged)
         return;
+    if (ctrl && k == SDL_SCANCODE_I) {
+        showImportDialog();
+        return;
+    }
     if (ctrl && k == SDL_SCANCODE_Z) {
         restore(undo, redo);
         return;
@@ -360,6 +491,15 @@ void Editor::key(int k, int mods) {
         Layout next = initial;
         if (!readGallery(in, next)) {
             message("LOAD FAILED");
+            return;
+        }
+        try {
+            for (auto &pose : next)
+                if (pose.asset && !assets.contains(pose.asset))
+                    registerModel({pose.asset, readSnapshot(pose.asset)}, "Imported model");
+        } catch (const std::exception &e) {
+            message(e.what());
+            SDL_Log("%s", e.what());
             return;
         }
         checkpoint();
@@ -401,6 +541,7 @@ void Editor::key(int k, int mods) {
     switch (k) {
     case SDL_SCANCODE_DELETE:
         next.visible = false;
+        next.asset = 0;
         break;
     case SDL_SCANCODE_LEFT:
         next.position.x -= step;
@@ -442,10 +583,14 @@ void Editor::key(int k, int mods) {
     sync();
 }
 void Editor::event(const SDL_Event &ev) {
-    if (ImGui::GetCurrentContext())
+    if (window && ImGui::GetCurrentContext())
         ImGui_ImplSDL3_ProcessEvent(&ev);
     const bool mouseUI = ImGui::GetCurrentContext() && ImGui::GetIO().WantCaptureMouse && !fly && !play;
     switch (ev.type) {
+    case SDL_EVENT_DROP_FILE:
+        if (ev.drop.data)
+            startImport(ev.drop.data);
+        break;
     case SDL_EVENT_QUIT:
     case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
         quitting = true;
@@ -495,6 +640,7 @@ void Editor::event(const SDL_Event &ev) {
     }
 }
 void Editor::update(float dt) {
+    pollImport();
     dt = glm::clamp(dt, 0.f, .1f);
     engine.beginUI(dt);
     auto down = [&](int k) {
@@ -574,6 +720,11 @@ void Editor::overlay() {
         ImGui::SameLine();
         if (ImGui::Button("+ Ball"))
             spawn(true);
+        ImGui::SameLine();
+        if (pending.valid())
+            ImGui::TextUnformatted("Importing...");
+        else if (ImGui::Button("Import..."))
+            showImportDialog();
         if (ImGui::Button("Save"))
             key(SDL_SCANCODE_F5, 0);
         ImGui::SameLine();
@@ -635,12 +786,43 @@ void Editor::overlay() {
         ImGui::TextUnformatted(
             "WASD Move   Shift Run   Q/E Height\nRMB Look   MMB Pan   Wheel Zoom\nLMB Select / orbit   Shift "
             "drag Move\n1-6 Select   F Focus   Home Reset camera\nArrows XZ   PgUp/Dn Y   R Rotate   +/- "
-            "Scale\nB Box   N Ball   Del Hide   Backspace Reset\nCtrl Z/Y Undo/redo   F5/F9 Save/load\nH "
+            "Scale\nB Box   N Ball   Del Hide   Backspace Reset\nCtrl I Import .blend / .glb\nCtrl Z/Y "
+            "Undo/redo   F5/F9 Save/load\nH "
             "Hide UI   Esc Back/quit");
     }
     if (noticeTime > 0)
         ImGui::TextUnformatted(notice.c_str());
     ImGui::End();
+}
+void Editor::checkImport(const std::string &path) {
+    auto before = layout;
+    SDL_Event drop{};
+    drop.type = SDL_EVENT_DROP_FILE;
+    drop.drop.data = path.c_str();
+    event(drop);
+    if (!pending.valid())
+        throw std::runtime_error("Drop did not start an import");
+    pending.wait();
+    pollImport();
+    if (selected < figureCount || !layout[selected].asset)
+        throw std::runtime_error("Import check failed: " + notice);
+    const int slot = selected;
+    auto after = layout;
+    auto id = after[slot].asset;
+    std::stringstream data;
+    writeLayout(data, after);
+    Layout restored = initial;
+    if (!readGallery(data, restored) || restored != after || readSnapshot(id).indices.empty())
+        throw std::runtime_error("Snapshot round trip failed");
+    restore(undo, redo);
+    if (layout != before)
+        throw std::runtime_error("Import undo failed");
+    restore(redo, undo);
+    if (layout != after)
+        throw std::runtime_error("Import redo failed");
+    selected = slot;
+    help = false;
+    SDL_Log("Drop, snapshot, undo and redo OK");
 }
 void Editor::selfCheck() {
     auto require = [](bool ok) {

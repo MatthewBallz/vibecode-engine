@@ -20,7 +20,12 @@ class Mesh {
     friend class Engine;
     DrawData draw;
     Bounds box{};
-    Texture *texture{};
+    struct Part {
+        uint32_t first, count;
+        Texture *texture;
+    };
+    std::vector<Part> parts;
+    size_t batch{};
     uint32_t first{}, count{};
     int32_t base{};
     bool visible = true;

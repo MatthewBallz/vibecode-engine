@@ -23,6 +23,14 @@ int main() {
         std::istringstream input(bad);
         check(!readLayout(input, b) && b == a);
     }
+    a[1].asset = UINT64_MAX;
+    std::stringstream saved;
+    writeLayout(saved, a);
+    check(readLayout(saved, b) && b == a);
+    for (auto invalid : {"VKGALLERY 2 2 0 0 0 0 1 1", "VKGALLERY 3 2", "VKGALLERY 2 2 0 0 0 0 1 1 bad"}) {
+        std::istringstream input(invalid);
+        check(!readLayout(input, b) && b == a);
+    }
     Bounds box{{-1, 0, -1}, {1, 1, 1}};
     check(box.hit({0, .5f, 4}, {0, 0, -1}) == 3 && box.hit({2, 0, 4}, {0, 0, -1}) < 0);
     check(sweepAxis(box, 2, 10, {{{-2, 0, 3}, {2, 2, 3.01f}}}) < 2);

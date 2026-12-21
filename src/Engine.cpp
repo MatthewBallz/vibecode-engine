@@ -41,7 +41,8 @@ Engine::~Engine() {
         vkDestroySampler(d, t.sampler, nullptr);
         vk.release(t.image);
     }
-    vk.release(geometry);
+    for (auto &b : batches)
+        vk.release(b.geometry);
     vk.release(staging);
 }
 void Engine::releaseTargets() {
@@ -411,20 +412,27 @@ void Engine::record(Frame &f, Target &target) {
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 0, 1, &f.scene, 0, nullptr);
     VkDeviceSize offset = 0;
-    vkCmdBindVertexBuffers(cmd, 0, 1, &geometry.handle, &offset);
-    vkCmdBindIndexBuffer(cmd, geometry.handle, indexOffset, VK_INDEX_TYPE_UINT32);
+    size_t bound = SIZE_MAX;
     Texture *last = nullptr;
     auto clip = scene.proj * scene.view;
     for (auto &m : meshes) {
         if (!m.visible || outside(m.box, clip * m.draw.model))
             continue;
-        if (last != m.texture) {
-            last = m.texture;
-            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 1, 1, &last->set, 0,
-                                    nullptr);
+        if (bound != m.batch) {
+            auto &batch = batches.at(m.batch);
+            vkCmdBindVertexBuffers(cmd, 0, 1, &batch.geometry.handle, &offset);
+            vkCmdBindIndexBuffer(cmd, batch.geometry.handle, batch.indexOffset, VK_INDEX_TYPE_UINT32);
+            bound = m.batch;
         }
         vkCmdPushConstants(cmd, pipelineLayout, both, 0, sizeof(DrawData), &m.draw);
-        vkCmdDrawIndexed(cmd, m.count, 1, m.first, m.base, 0);
+        for (auto &part : m.parts) {
+            if (last != part.texture) {
+                last = part.texture;
+                vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 1, 1,
+                                        &last->set, 0, nullptr);
+            }
+            vkCmdDrawIndexed(cmd, part.count, 1, m.first + part.first, m.base, 0);
+        }
     }
     vkCmdEndRendering(cmd);
     if (ui && ImGui::GetDrawData() && ImGui::GetDrawData()->CmdListsCount) {
@@ -464,7 +472,7 @@ void Engine::record(Frame &f, Target &target) {
     VK_CHECK(vkEndCommandBuffer(cmd));
 }
 void Engine::render() {
-    if (!geometry.handle)
+    if (!vertices.empty() || batches.empty())
         upload();
     if (window && resized) {
         int w = 0, h = 0;

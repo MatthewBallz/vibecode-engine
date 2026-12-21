@@ -96,7 +96,7 @@ struct Audio {
 };
 
 int main(int argc, char **argv) try {
-    std::string audio, model;
+    std::string audio, model, importPath;
     std::string outPath = "frame.png";
     std::string photoArg;
     std::string shaderDir;
@@ -135,6 +135,8 @@ int main(int argc, char **argv) try {
             numeric(frames);
         else if (a == "--photo")
             photoArg = next();
+        else if (a == "--import")
+            importPath = next();
         else if (a == "--model")
             model = next();
         else if (a == "--audio")
@@ -165,6 +167,13 @@ int main(int argc, char **argv) try {
         throw std::invalid_argument("Invalid dimensions, frame count or angle");
     if (headless && (smokeTest || !audio.empty()))
         throw std::invalid_argument("Audio and window smoke test require a window");
+    if (!model.empty() &&
+        SDL_strcasecmp(std::filesystem::path(model).extension().string().c_str(), ".blend") == 0) {
+        if (!importPath.empty())
+            throw std::invalid_argument("Use --import for a single Blender file");
+        importPath = std::move(model);
+        model.clear();
+    }
     Platform platform;
     Audio sound;
 
@@ -194,10 +203,16 @@ int main(int argc, char **argv) try {
     if (headless) {
         engine.init(nullptr, cfg);
         setupScene();
+        if (!importPath.empty() && !editorCheck) {
+            vkeng::Editor editor(engine, actors);
+            editor.importNow(importPath);
+        }
         if (editorCheck) {
             vkeng::Editor editor(engine, actors);
             editor.selfCheck();
             engine.render();
+            if (!importPath.empty())
+                editor.checkImport(importPath);
             editor.update(.016f);
         }
         for (uint32_t f = 0; f < frames; f++) {
@@ -223,6 +238,8 @@ int main(int argc, char **argv) try {
         sound.play(audio);
     vkeng::Editor editor(engine, actors);
     editor.attach(platform.window);
+    if (!importPath.empty())
+        editor.importNow(importPath);
     auto last = SDL_GetTicksNS();
     unsigned rendered = 0;
     while (!editor.quitting) {

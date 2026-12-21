@@ -246,7 +246,7 @@ GalleryActors buildDemoScene(Engine &engine, const std::string &photoPath, const
         pivot.y = lo.y;
         for (auto &v : model.vertices)
             v.pos = (v.pos - pivot) * (.74f / span);
-        actors[4] = engine.addMesh(model.vertices, model.indices, engine.defaultTexture());
+        actors[4] = engine.addModel(model);
         actors[4]->setModel(glm::translate(glm::mat4(1), V(-1.14f, .167f, .66f)));
     }
     actors[5] = addCharacter(engine, dir / "relay.ply", {1.14f, .167f, .66f}, .219f, -10.f);

@@ -22,9 +22,7 @@ jobs=${JOBS:-$(nproc)}
 [[ $jobs =~ ^[1-9][0-9]*$ ]] || { echo 'JOBS must be positive' >&2; exit 2; }
 out=build/linux-$compiler-$mode
 obj=$out/objects
-ui=.deps/imgui-1.92.5
-[[ -f $ui/imgui.cpp && -f .deps/miniaudio.h && -f .deps/cgltf.h ]] ||
-  { echo 'Run python3 tools/deps.py first' >&2; exit 1; }
+ui=third_party/imgui
 mkdir -p "$obj" "$out/shaders"
 
 cxx=clang++
@@ -35,7 +33,7 @@ command -v "$cxx" >/dev/null || { echo "Missing $cxx" >&2; exit 1; }
 pkg-config --exists sdl3 || { echo 'Missing SDL3 development files' >&2; exit 1; }
 read -ra sdl_cflags <<<"$(pkg-config --cflags sdl3)"
 read -ra sdl_libs <<<"$(pkg-config --libs sdl3)"
-flags=(-std=c++20 -pthread -Iapp -Isrc -I.deps -I"$ui" -I"$ui/backends" -Ithird_party/stb
+flags=(-std=c++20 -pthread -Iapp -Isrc -Ithird_party/cgltf -Ithird_party/miniaudio -I"$ui" -I"$ui/backends" -Ithird_party/stb
        -Ithird_party/vulkan-headers/include "${sdl_cflags[@]}"
        "-DVKENGINE_SHADER_DIR=\"$PWD/$out/shaders\"" "-DVKENGINE_ASSET_DIR=\"$PWD/assets\""
        "-DVKENGINE_BLEND_SCRIPT=\"$PWD/tools/import_blend.py\"")

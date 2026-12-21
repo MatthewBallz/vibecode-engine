@@ -189,7 +189,7 @@ RAII связывает освобождение ресурса со сроко�
 | Ресурсы | stb_image, stb_image_write, cgltf, Blender CLI и небольшой Python-скрипт экспорта. |
 | Игра | C++, miniaudio, собственная простая физика. Оценить Jolt, если потребуется полноценная динамика твёрдых тел. |
 | Диагностика | Vulkan Validation Layers, RenderDoc, Tracy, ASan, UBSan и временные метки GPU. |
-| Зависимости | Версии и SHA-256 исходных зависимостей в [tools/deps.py](tools/deps.py). Загрузка отдельной командой, обычная сборка без сети. Системные зависимости перечислять отдельно. |
+| Зависимости | Исходники, версии, лицензии и SHA-256 хранятся в [third_party/](third_party/README.md). Сборка без сети. Системные зависимости перечислять отдельно. |
 
 Для новых зависимостей указывать назначение, лицензию, способ обновления и влияние на поставку. Принципы выбора описаны в разделе [о парадигме программирования](#paradigm).
 
@@ -672,7 +672,7 @@ vkengine/
 ├── editor/            editor.cpp, inspector.cpp, viewport.cpp, assets.cpp
 ├── game/              game.cpp, game.h
 ├── shaders/
-├── tools/             checks.py, deps.py, import_blend.py
+├── tools/             checks.py, import_blend.py
 ├── third_party/
 ├── examples/
 │   ├── gallery/

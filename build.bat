@@ -27,18 +27,14 @@ where cl.exe >nul 2>nul || (echo Use the x64 Developer Command Prompt& exit /b 1
 if not defined SDL3_DIR (echo Set SDL3_DIR& exit /b 1)
 if not defined GLM_DIR (echo Set GLM_DIR& exit /b 1)
 if not defined VULKAN_SDK (echo Set VULKAN_SDK& exit /b 1)
-set "ui=.deps\imgui-1.92.5"
-for %%f in (%ui%\imgui.cpp .deps\miniaudio.h .deps\cgltf.h) do if not exist %%f (
-    echo Run python tools\deps.py first
-    exit /b 1
-)
+set "ui=third_party\imgui"
 set "out=build\windows-msvc-%mode%"
 set "obj=%out%\objects"
 set "bin=%out%\%mode%"
 for %%d in (%obj% %bin% %out%\shaders) do if not exist %%d mkdir %%d || exit /b 1
 set "root=%CD:\=/%"
 set "flags=/nologo /std:c++20 /utf-8 /bigobj /DNOMINMAX /DWIN32_LEAN_AND_MEAN"
-set "flags=%flags% /Iapp /Isrc /I.deps /I%ui% /I%ui%\backends /Ithird_party\stb /Ithird_party\vulkan-headers\include"
+set "flags=%flags% /Iapp /Isrc /Ithird_party\cgltf /Ithird_party\miniaudio /I%ui% /I%ui%\backends /Ithird_party\stb /Ithird_party\vulkan-headers\include"
 set flags=%flags% /I"%SDL3_DIR%\include" /I"%GLM_DIR%"
 set flags=%flags% /D"VKENGINE_ASSET_DIR=\"%root%/assets\"" /D"VKENGINE_SHADER_DIR=\"%root%/%out:\=/%/shaders\""
 set flags=%flags% /D"VKENGINE_BLEND_SCRIPT=\"%root%/tools/import_blend.py\""
@@ -55,10 +51,13 @@ set "shader=glslangValidator -V"
 where glslangValidator >nul 2>nul || set "shader=glslc"
 for %%s in (mesh.vert mesh.frag) do %shader% shaders\%%s -o %out%\shaders\%%s.spv || exit /b 1
 
-rem Build pinned libraries once per configuration. Use rebuild after changing dependencies.
-if "%force%"=="0" if exist %obj%\external.lib goto editor
+rem Invalidate cached libraries when the vendored snapshot changes.
+if "%force%"=="0" if exist %obj%\external.lib if exist %obj%\SHA256SUMS (
+    fc /b third_party\SHA256SUMS %obj%\SHA256SUMS >nul && goto editor
+)
 %cc% %flags% /w src\Libraries.cpp src\Miniaudio.cpp %ui%\imgui.cpp %ui%\imgui_draw.cpp %ui%\imgui_tables.cpp %ui%\imgui_widgets.cpp %ui%\misc\cpp\imgui_stdlib.cpp %ui%\backends\imgui_impl_sdl3.cpp %ui%\backends\imgui_impl_vulkan.cpp || exit /b 1
 lib /NOLOGO /OUT:%obj%\external.lib %obj%\Libraries.obj %obj%\Miniaudio.obj %obj%\imgui*.obj || exit /b 1
+copy /Y third_party\SHA256SUMS %obj%\SHA256SUMS >nul || exit /b 1
 
 :editor
 %cc% %flags% /W4 src\RendererUnity.cpp src\SceneUnity.cpp app\EditorUnity.cpp app\EditorUI.cpp app\ApplicationUnity.cpp || exit /b 1

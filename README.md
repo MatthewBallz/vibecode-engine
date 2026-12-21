@@ -10,11 +10,10 @@ Dear ImGui, stb, cgltf и miniaudio.
 Нужны Bash 5+, Clang или GCC, pkg-config, SDL3, GLM, загрузчик
 Vulkan и glslangValidator либо glslc. Для запуска нужен драйвер Vulkan 1.3.
 При наличии LLD Clang использует его для линковки. Скрипт вызывает компилятор
-напрямую. Python 3.12+ нужен для подготовки зависимостей и запуска тестов.
+напрямую. Python 3 нужен для запуска тестов.
 В обычной сборке Python не участвует.
 
 ```sh
-python3 tools/deps.py  # один раз после клонирования или обновления версий
 ./build.sh             # редактор, Clang Release
 ./build.sh run         # собрать и запустить
 ./build.sh debug       # Clang Debug
@@ -25,10 +24,9 @@ python3 tools/deps.py  # один раз после клонирования и�
 ./build.sh --help
 ```
 
-Команда `python3 tools/deps.py` загружает ImGui, cgltf и miniaudio в
-`.deps/` и проверяет SHA-256. Версии и хеши находятся в [tools/deps.py](tools/deps.py).
-Заголовки Vulkan C и stb лежат в `third_party/`. Условия лицензий указаны
-в заголовках и в LICENSE.txt ImGui. Обычная сборка работает без сети.
+Исходники Dear ImGui, cgltf, miniaudio, stb и заголовки Vulkan входят в репозиторий.
+После установки системных зависимостей достаточно `./build.sh`. Сборка работает
+без сети. Версии, лицензии и порядок обновления описаны в [third_party/README.md](third_party/README.md).
 
 Полные имена конфигураций — `linux-clang-release`, `linux-clang-debug`,
 `linux-gcc-release` и `linux-gcc-debug`. Пример ограничения параллелизма —
@@ -41,10 +39,9 @@ python3 tools/deps.py  # один раз после клонирования и�
 SDL3-devel для Visual C++ с `include` и `lib/x64`, а также каталог с `glm/glm.hpp`.
 
 ```bat
-rem Python 3.12+ нужен для deps.py и тестов
+rem Python 3 нужен для тестов
 set "SDL3_DIR=C:\dev\SDL3"
 set "GLM_DIR=C:\dev\glm"
-python tools\deps.py
 build.bat
 build.bat test debug
 build\windows-msvc-release\Release\vkengine_demo.exe
@@ -52,8 +49,9 @@ build\windows-msvc-release\Release\vkengine_demo.exe
 
 Поддерживаются `windows-msvc-debug` и `windows-msvc-release`.
 Скрипт вызывает MSVC с `/MP`, собирает шейдеры и копирует SDL3.dll к редактору.
-Сторонние библиотеки кешируются в каждой конфигурации. После их обновления
-выполни `build.bat rebuild` для Release и `build.bat debug rebuild` для Debug.
+Скрипт пересобирает сторонние библиотеки при изменении `third_party/SHA256SUMS`.
+После обновления SDK или изменения флагов выполни `build.bat rebuild` для Release
+и `build.bat debug rebuild` для Debug.
 Полную сборку MSVC ещё нужно проверить на Windows.
 
 ## Редактор

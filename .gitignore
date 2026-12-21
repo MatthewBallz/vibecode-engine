@@ -33,7 +33,6 @@ Thumbs.db
 /gallery.vks
 /gallery.vks.tmp
 /gallery.models/
-/.deps/
 
 # Local developer tools
 /.cache/

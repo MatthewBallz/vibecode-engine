@@ -1,0 +1,32 @@
+name: Quality
+
+on: [push, pull_request, workflow_dispatch]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: quality-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  format:
+    name: C++ formatting
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Install pinned clang-format for Linux x86_64
+        run: |
+          python3 -m venv "$RUNNER_TEMP/format-env"
+          echo 'clang-format==23.1.8 --hash=sha256:c19d177badee30701cdfc7d943102a806bf8455bd5061efda2082f68752ef843' > "$RUNNER_TEMP/format.txt"
+          "$RUNNER_TEMP/format-env/bin/pip" install --only-binary=:all: --no-deps --require-hashes -r "$RUNNER_TEMP/format.txt"
+          echo "$RUNNER_TEMP/format-env/bin" >> "$GITHUB_PATH"
+      - run: ./tools/format.sh --check
+      - name: Check shell syntax
+        run: |
+          for script in build.sh tools/*.sh .githooks/pre-commit; do
+            bash -n "$script"
+          done

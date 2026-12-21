@@ -41,3 +41,9 @@ Thumbs.db
 /gallery.vks.tmp
 /gallery.models/
 /.deps/
+
+# Local developer tools
+/.cache/
+/compile_commands.json
+__pycache__/
+*.pyc

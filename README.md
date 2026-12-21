@@ -174,3 +174,5 @@ cmake --preset linux-clang-release -DVKENGINE_GPU_TESTS=ON
 
 Чтобы отключить GPU-тесты, повтори конфигурацию с `-DVKENGINE_GPU_TESTS=OFF`.
 В движке нет восстановления после потери устройства или поверхности.
+
+Инструкции по форматированию и локальным проверкам находятся в [CONTRIBUTING.md](CONTRIBUTING.md).

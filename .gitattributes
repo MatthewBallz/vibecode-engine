@@ -1,1 +1,9 @@
 third_party/** linguist-vendored
+*.sh text eol=lf
+.githooks/* text eol=lf
+*.bat text eol=crlf
+*.cpp text eol=lf
+*.h text eol=lf
+*.ply binary
+*.glb binary
+*.blend binary
